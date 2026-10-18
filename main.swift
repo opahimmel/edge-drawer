@@ -403,7 +403,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
     var cursor = 0
     let field = NSTextField()
     let rows = NSView()
-    let band: CGFloat = 150, side: CGFloat = 220, rowH: CGFloat = 34, maxRows = 8
+    let band: CGFloat = 150, rowH: CGFloat = 34, maxRows = 8
 
     @objc func show() {
         apps = installedApps()
@@ -447,9 +447,9 @@ final class Picker: NSObject, NSTextFieldDelegate {
 
     func edgeView(_ e: Edge, in r: NSRect) -> NSView {
         let f = switch e {
-        case .left: NSRect(x: 0, y: 0, width: side, height: r.height - band)
-        case .right: NSRect(x: r.width - side, y: 0, width: side, height: r.height - band)
-        case .top: NSRect(x: side, y: r.height - band, width: r.width - 2 * side, height: band)
+        case .left: NSRect(x: 0, y: 0, width: band, height: r.height - band)
+        case .right: NSRect(x: r.width - band, y: 0, width: band, height: r.height - band)
+        case .top: NSRect(x: band, y: r.height - band, width: r.width - 2 * band, height: band)
         }
         let v = Hit(frame: f)
         v.grabsChildren = false
@@ -470,9 +470,9 @@ final class Picker: NSObject, NSTextFieldDelegate {
         for k in 0..<n {
             let o = CGFloat(k) - CGFloat(n - 1) / 2
             let c = switch e {
-            case .left: CGPoint(x: 60, y: f.height / 2 - o * 116)
-            case .right: CGPoint(x: side - 60, y: f.height / 2 - o * 116)
-            case .top: CGPoint(x: f.width / 2 + o * 250, y: band - 60)
+            case .left: CGPoint(x: 70, y: f.height / 2 - o * 146 + 15)
+            case .right: CGPoint(x: band - 70, y: f.height / 2 - o * 146 + 15)
+            case .top: CGPoint(x: f.width / 2 + o * 150, y: band - 50)
             }
             if k < ids.count {
                 let id = ids[k]
@@ -482,7 +482,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
                     registerHotkeys()
                     render()
                 })
-                v.addSubview(hotkeyPill(id, at: c, toLeft: e == .right))
+                v.addSubview(hotkeyPill(id, at: c))
             } else {
                 v.addSubview(tile(at: c, id: nil) { [unowned self] in add(to: e) })
             }
@@ -531,10 +531,10 @@ final class Picker: NSObject, NSTextFieldDelegate {
         return t
     }
 
-    /// Kurzbefehl neben dem Icon, zur Bildschirmmitte hin; Klick → aufnehmen.
-    func hotkeyPill(_ id: String, at c: CGPoint, toLeft: Bool) -> NSView {
+    /// Kurzbefehl unter Icon und Name (Icon-Mitte `c`); Klick → aufnehmen.
+    func hotkeyPill(_ id: String, at c: CGPoint) -> NSView {
         let w: CGFloat = 96, h: CGFloat = 26
-        let p = Hit(frame: NSRect(x: toLeft ? c.x - 52 - w : c.x + 52, y: c.y - h / 2, width: w, height: h))
+        let p = Hit(frame: NSRect(x: c.x - w / 2, y: c.y - 68 - h, width: w, height: h))
         p.onClick = { [unowned self] in record(id) }
         p.wantsLayer = true
         p.layer?.cornerRadius = 7
