@@ -1,6 +1,7 @@
 // Edge Drawer — belegte App aktiv → Schubfach an ihrer Kante, aktives Fenster macht Platz; App hidden → zurück.
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import ServiceManagement
 
 @_silgen_name("CGSMainConnectionID") func CGSMainConnectionID() -> Int32
@@ -10,8 +11,8 @@ let finderID = "com.apple.finder"
 let minSize: CGFloat = 300 // ponytail: Mindestbreite/-höhe gestauchter Fenster, fix
 
 enum Edge: String, CaseIterable {
-    case left, right, top, bottom
-    var title: String { ["left": "Links", "right": "Rechts", "top": "Oben", "bottom": "Unten"][rawValue]! }
+    case left, right, top
+    var title: String { ["left": "Links", "right": "Rechts", "top": "Oben"][rawValue]! }
     var vertical: Bool { self == .left || self == .right } // Schubfach als Spalte (sonst Streifen)
 }
 
@@ -29,7 +30,7 @@ func edgeOf(_ id: String?) -> Edge? {
     return Edge(rawValue: k)
 }
 
-/// Gemerkte Breite (links/rechts) bzw. Höhe (oben/unten) pro Kante.
+/// Gemerkte Breite (links/rechts) bzw. Höhe (oben) pro Kante.
 func storedSize(_ e: Edge) -> CGFloat {
     let v = UserDefaults.standard.double(forKey: "size.\(e.rawValue)")
     return CGFloat(v > 0 ? v : e.vertical ? 420 : 300)
@@ -60,7 +61,6 @@ func drawerRect(_ e: Edge, primary: CGRect, visible: CGRect, size t: CGFloat) ->
     case .left: CGRect(x: v.minX, y: v.minY, width: t, height: v.height)
     case .right: CGRect(x: v.maxX - t, y: v.minY, width: t, height: v.height)
     case .top: CGRect(x: v.minX, y: v.minY, width: v.width, height: t)
-    case .bottom: CGRect(x: v.minX, y: v.maxY - t, width: v.width, height: t)
     }
 }
 
@@ -80,7 +80,6 @@ func squeezedFrame(_ f: CGRect, from e: Edge, line l: CGFloat) -> CGRect? {
     case .left: guard f.minX < l else { return nil }; r.origin.x = l; r.size.width = max(f.maxX - l, minSize)
     case .right: guard f.maxX > l else { return nil }; r.size.width = max(l - f.minX, minSize); r.origin.x = l - r.width
     case .top: guard f.minY < l else { return nil }; r.origin.y = l; r.size.height = max(f.maxY - l, minSize)
-    case .bottom: guard f.maxY > l else { return nil }; r.size.height = max(l - f.minY, minSize); r.origin.y = l - r.height
     }
     return r
 }
@@ -136,7 +135,6 @@ func line(_ d: Drawer) -> CGFloat? {
     case .left: fs.map(\.maxX).max()
     case .right: fs.map(\.minX).min()
     case .top: fs.map(\.maxY).max()
-    case .bottom: fs.map(\.minY).min()
     }
 }
 
@@ -300,6 +298,58 @@ func dlog(_ m: String) {
     else { try? line.write(toFile: path, atomically: false, encoding: .utf8) }
 }
 
+// MARK: Kurzbefehle (wie Raycast: Carbon-Hotkeys, Tastenname aus dem aktuellen Layout)
+
+/// Bundle-ID → [keyCode, Carbon-Modifier]. Pro App, nicht pro Kante.
+var hotkeys: [String: [Int]] {
+    get { UserDefaults.standard.dictionary(forKey: "hotkeys") as? [String: [Int]] ?? [:] }
+    set { UserDefaults.standard.set(newValue, forKey: "hotkeys") }
+}
+var hotRefs: [EventHotKeyRef] = []
+var hotIDs: [String] = [] // Index = EventHotKeyID.id
+var hotFailed: Set<String> = [] // Kombi schon von anderer App belegt
+
+func registerHotkeys(_ on: Bool = true) {
+    hotRefs.forEach { UnregisterEventHotKey($0) }
+    (hotRefs, hotIDs, hotFailed) = ([], [], [])
+    guard on else { return }
+    for (id, k) in hotkeys where k.count == 2 {
+        var ref: EventHotKeyRef?
+        let st = RegisterEventHotKey(UInt32(k[0]), UInt32(k[1]), EventHotKeyID(signature: 0x45445257, id: UInt32(hotIDs.count)), GetEventDispatcherTarget(), 0, &ref)
+        if st == noErr, let ref { hotRefs.append(ref); hotIDs.append(id) } else { hotFailed.insert(id); dlog("hotkey: \(id) \(st)") }
+    }
+}
+
+/// Vorn → verstecken, sonst holen (startet bzw. öffnet ein Fenster wie Dock-Klick). Schubfach macht die Engine über didActivate/didHide.
+func toggleApp(_ id: String) {
+    dlog("hotkey: \(id)")
+    if let a = NSWorkspace.shared.frontmostApplication, a.bundleIdentifier == id { a.hide(); return }
+    guard let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return }
+    NSWorkspace.shared.openApplication(at: u, configuration: NSWorkspace.OpenConfiguration())
+}
+
+func carbonMods(_ f: NSEvent.ModifierFlags) -> Int {
+    (f.contains(.control) ? controlKey : 0) | (f.contains(.option) ? optionKey : 0) | (f.contains(.shift) ? shiftKey : 0) | (f.contains(.command) ? cmdKey : 0)
+}
+
+/// Taste, wie sie im aktuellen Layout beschriftet ist (QWERTZ: keyCode 6 = „Y“).
+func keyName(_ code: Int) -> String {
+    let special = [36: "↩", 48: "⇥", 49: "Space", 51: "⌫", 117: "⌦", 123: "←", 124: "→", 125: "↓", 126: "↑", 116: "⇞", 121: "⇟", 115: "↖", 119: "↘",
+                   122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12"]
+    if let s = special[code] { return s }
+    guard let src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+          let p = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) else { return "#\(code)" }
+    let layout = UnsafeRawPointer(CFDataGetBytePtr(Unmanaged<CFData>.fromOpaque(p).takeUnretainedValue())).assumingMemoryBound(to: UCKeyboardLayout.self)
+    var dead: UInt32 = 0, n = 0, c = [UniChar](repeating: 0, count: 4)
+    UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &n, &c)
+    return String(utf16CodeUnits: c, count: n).uppercased()
+}
+
+/// Anzeige in Apple-Reihenfolge ⌃⌥⇧⌘, dann Taste.
+func hotkeyLabel(_ k: [Int]) -> String {
+    zip([controlKey, optionKey, shiftKey, cmdKey], ["⌃", "⌥", "⇧", "⌘"]).map { k[1] & $0 != 0 ? $1 : "" }.joined() + " " + keyName(k[0])
+}
+
 // MARK: Kanten belegen (Overlay)
 
 struct AppEntry { let name: String, id: String, url: URL }
@@ -347,11 +397,13 @@ final class Picker: NSObject, NSTextFieldDelegate {
     var window: OverlayWindow?
     var apps: [AppEntry] = []
     var editing: Edge?
+    var recording: String? // Bundle-ID, deren Kurzbefehl gerade aufgenommen wird
+    var monitor: Any?
     var hits: [Int] = [] // Indizes in apps, gerankt
     var cursor = 0
     let field = NSTextField()
     let rows = NSView()
-    let band: CGFloat = 150, rowH: CGFloat = 34, maxRows = 8
+    let band: CGFloat = 150, side: CGFloat = 220, rowH: CGFloat = 34, maxRows = 8
 
     @objc func show() {
         apps = installedApps()
@@ -376,6 +428,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
     }
 
     func escape() {
+        if recording != nil { stopRecording(); return }
         if editing != nil { editing = nil; render() } else { window?.orderOut(nil); NSApp.hide(nil) } // hide → vorige App wieder vorn
     }
 
@@ -394,10 +447,9 @@ final class Picker: NSObject, NSTextFieldDelegate {
 
     func edgeView(_ e: Edge, in r: NSRect) -> NSView {
         let f = switch e {
-        case .left: NSRect(x: 0, y: band, width: band, height: r.height - 2 * band)
-        case .right: NSRect(x: r.width - band, y: band, width: band, height: r.height - 2 * band)
-        case .bottom: NSRect(x: band, y: 0, width: r.width - 2 * band, height: band)
-        case .top: NSRect(x: band, y: r.height - band, width: r.width - 2 * band, height: band)
+        case .left: NSRect(x: 0, y: 0, width: side, height: r.height - band)
+        case .right: NSRect(x: r.width - side, y: 0, width: side, height: r.height - band)
+        case .top: NSRect(x: side, y: r.height - band, width: r.width - 2 * side, height: band)
         }
         let v = Hit(frame: f)
         v.grabsChildren = false
@@ -410,7 +462,6 @@ final class Picker: NSObject, NSTextFieldDelegate {
         (glow.startPoint, glow.endPoint) = switch e {
         case .left: (CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5))
         case .right: (CGPoint(x: 1, y: 0.5), CGPoint(x: 0, y: 0.5))
-        case .bottom: (CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1))
         case .top: (CGPoint(x: 0.5, y: 1), CGPoint(x: 0.5, y: 0))
         }
         v.layer?.addSublayer(glow)
@@ -420,26 +471,30 @@ final class Picker: NSObject, NSTextFieldDelegate {
             let o = CGFloat(k) - CGFloat(n - 1) / 2
             let c = switch e {
             case .left: CGPoint(x: 60, y: f.height / 2 - o * 116)
-            case .right: CGPoint(x: band - 60, y: f.height / 2 - o * 116)
-            case .bottom: CGPoint(x: f.width / 2 + o * 150, y: 60)
-            case .top: CGPoint(x: f.width / 2 + o * 150, y: band - 60)
+            case .right: CGPoint(x: side - 60, y: f.height / 2 - o * 116)
+            case .top: CGPoint(x: f.width / 2 + o * 250, y: band - 60)
             }
             if k < ids.count {
                 let id = ids[k]
-                v.addSubview(tile(at: c, edge: e, id: id) { [unowned self] in assignments[e.rawValue] = ids.filter { $0 != id }; render() })
+                v.addSubview(tile(at: c, id: id) { [unowned self] in
+                    assignments[e.rawValue] = ids.filter { $0 != id }
+                    hotkeys[id] = nil
+                    registerHotkeys()
+                    render()
+                })
+                v.addSubview(hotkeyPill(id, at: c, toLeft: e == .right))
             } else {
-                v.addSubview(tile(at: c, edge: e, id: nil) { [unowned self] in add(to: e) })
+                v.addSubview(tile(at: c, id: nil) { [unowned self] in add(to: e) })
             }
         }
         return v
     }
 
     /// Kachel um Mittelpunkt `c`: App-Icon mit × (Klick entfernt) bzw. „+“ (Klick fügt hinzu); Name zur Bildschirmmitte hin.
-    func tile(at c: CGPoint, edge e: Edge, id: String?, onClick: @escaping () -> Void) -> NSView {
-        let up = e == .bottom // unten: Name über der Kachel, sonst darunter
-        let t = Hit(frame: NSRect(x: c.x - 70, y: up ? c.y - 42 : c.y - 64, width: 140, height: 106))
+    func tile(at c: CGPoint, id: String?, onClick: @escaping () -> Void) -> NSView {
+        let t = Hit(frame: NSRect(x: c.x - 70, y: c.y - 64, width: 140, height: 106))
         t.onClick = onClick
-        let box = NSView(frame: NSRect(x: 28, y: up ? 0 : 22, width: 84, height: 84))
+        let box = NSView(frame: NSRect(x: 28, y: 22, width: 84, height: 84))
         box.wantsLayer = true
         box.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
         box.layer?.cornerRadius = 18
@@ -470,13 +525,60 @@ final class Picker: NSObject, NSTextFieldDelegate {
         let name = NSTextField(labelWithString: url.map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id ?? "Hinzufügen")
         name.textColor = .white
         name.alignment = .center
-        name.frame = NSRect(x: 0, y: up ? 88 : 0, width: 140, height: 18)
+        name.frame = NSRect(x: 0, y: 0, width: 140, height: 18)
         t.addSubview(box)
         t.addSubview(name)
         return t
     }
 
-    func add(to e: Edge) { editing = e; field.stringValue = ""; refresh(); render() }
+    /// Kurzbefehl neben dem Icon, zur Bildschirmmitte hin; Klick → aufnehmen.
+    func hotkeyPill(_ id: String, at c: CGPoint, toLeft: Bool) -> NSView {
+        let w: CGFloat = 96, h: CGFloat = 26
+        let p = Hit(frame: NSRect(x: toLeft ? c.x - 52 - w : c.x + 52, y: c.y - h / 2, width: w, height: h))
+        p.onClick = { [unowned self] in record(id) }
+        p.wantsLayer = true
+        p.layer?.cornerRadius = 7
+        p.layer?.borderWidth = 1
+        p.layer?.borderColor = NSColor.white.withAlphaComponent(0.35).cgColor
+        p.layer?.backgroundColor = (recording == id ? NSColor.controlAccentColor : .black.withAlphaComponent(0.55)).cgColor
+        let k = hotkeys[id]
+        let t = NSTextField(labelWithString: recording == id ? "Taste …" : k.map(hotkeyLabel) ?? "Kurzbefehl")
+        t.font = k == nil || recording == id ? .systemFont(ofSize: 12) : .systemFont(ofSize: 14, weight: .medium)
+        t.textColor = hotFailed.contains(id) ? .systemRed : k == nil ? .white.withAlphaComponent(0.6) : .white
+        t.toolTip = hotFailed.contains(id) ? "Schon von einer anderen App belegt" : "Klicken zum Ändern, ⌫ löscht, Esc bricht ab"
+        t.alignment = .center
+        t.frame = NSRect(x: 0, y: (h - 18) / 2, width: w, height: 18)
+        p.addSubview(t)
+        return p
+    }
+
+    /// Nächster Tastendruck mit ⌘/⌃/⌥ wird der Kurzbefehl; ⌫ löscht, Esc bricht ab. Solange sind alle Hotkeys aus, damit vorhandene Kombis aufnehmbar sind.
+    func record(_ id: String) {
+        stopRecording()
+        (editing, recording) = (nil, id)
+        registerHotkeys(false)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [unowned self] e in
+            let m = carbonMods(e.modifierFlags)
+            switch (Int(e.keyCode), m) {
+            case (53, 0): break
+            case (51, 0): hotkeys[id] = nil
+            case (_, 0), (_, shiftKey): return nil // ohne ⌘⌃⌥ kein globaler Kurzbefehl → weiter warten
+            default: hotkeys[id] = [Int(e.keyCode), m]
+            }
+            stopRecording()
+            return nil
+        }
+        render()
+    }
+
+    func stopRecording() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        (monitor, recording) = (nil, nil)
+        registerHotkeys()
+        render()
+    }
+
+    func add(to e: Edge) { if recording != nil { stopRecording() }; editing = e; field.stringValue = ""; refresh(); render() }
 
     func searchBox(_ e: Edge, in r: NSRect) -> NSView {
         let w: CGFloat = 460, list = rowH * CGFloat(maxRows)
@@ -551,12 +653,10 @@ if CommandLine.arguments.contains("--test") {
     precondition(drawerRect(.left, primary: P, visible: V, size: 400) == CGRect(x: 0, y: 33, width: 400, height: 797))
     precondition(drawerRect(.right, primary: P, visible: V, size: 400) == CGRect(x: 1040, y: 33, width: 400, height: 797))
     precondition(drawerRect(.top, primary: P, visible: V, size: 300) == CGRect(x: 0, y: 33, width: 1440, height: 300))
-    precondition(drawerRect(.bottom, primary: P, visible: V, size: 300) == CGRect(x: 0, y: 530, width: 1440, height: 300))
     let full = CGRect(x: 0, y: 33, width: 1440, height: 797)
     precondition(squeezedFrame(full, from: .left, line: 400) == CGRect(x: 400, y: 33, width: 1040, height: 797))
     precondition(squeezedFrame(full, from: .right, line: 1040) == CGRect(x: 0, y: 33, width: 1040, height: 797))
     precondition(squeezedFrame(full, from: .top, line: 333) == CGRect(x: 0, y: 333, width: 1440, height: 497))
-    precondition(squeezedFrame(full, from: .bottom, line: 530) == CGRect(x: 0, y: 33, width: 1440, height: 497))
     precondition(squeezedFrame(CGRect(x: 500, y: 0, width: 100, height: 100), from: .left, line: 400) == nil)
     precondition(squeezedFrame(CGRect(x: 0, y: 0, width: 300, height: 100), from: .left, line: 400)!.width == minSize)
     precondition(slotRects(CGRect(x: 0, y: 0, width: 400, height: 800), vertical: true, 2)[1] == CGRect(x: 0, y: 400, width: 400, height: 400))
@@ -567,6 +667,7 @@ if CommandLine.arguments.contains("--test") {
     precondition(rank("fi", ["Wifi", "Finder", "Figma", "Mail"]) == [2, 1, 0])
     precondition(rank("code", ["Xcode", "Visual Studio Code"]) == [1, 0])
     precondition(rank("", ["b", "a"]) == [1, 0])
+    precondition(hotkeyLabel([49, cmdKey | controlKey]) == "⌃⌘ Space")
     print("ok")
     exit(0)
 }
@@ -642,6 +743,15 @@ nc.addObserver(forName: NSWorkspace.didHideApplicationNotification, object: nil,
     if edgeOf(a.bundleIdentifier) != nil { lastGone = Date() }
     hidden(a)
 }
+
+var hotSpec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+InstallEventHandler(GetEventDispatcherTarget(), { _, ev, _ in
+    var hk = EventHotKeyID()
+    GetEventParameter(ev, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
+    if hotIDs.indices.contains(Int(hk.id)) { toggleApp(hotIDs[Int(hk.id)]) }
+    return noErr
+}, 1, &hotSpec, nil, nil)
+registerHotkeys()
 
 // ⌘N abfangen, nur wenn Finder vorn und im offenen Schubfach dieses Space; sonst Taste unverändert durchlassen.
 tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
