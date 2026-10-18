@@ -1,0 +1,6 @@
+EdgeDrawer.app/
+dist/
+.DS_Store
+.xp/
+CLAUDE.md
+SPEC.md

@@ -1,0 +1,660 @@
+// Edge Drawer — belegte App aktiv → Schubfach an ihrer Kante, aktives Fenster macht Platz; App hidden → zurück.
+import AppKit
+import ApplicationServices
+import ServiceManagement
+
+@_silgen_name("CGSMainConnectionID") func CGSMainConnectionID() -> Int32
+@_silgen_name("CGSGetActiveSpace") func CGSGetActiveSpace(_ cid: Int32) -> UInt64
+
+let finderID = "com.apple.finder"
+let minSize: CGFloat = 300 // ponytail: Mindestbreite/-höhe gestauchter Fenster, fix
+
+enum Edge: String, CaseIterable {
+    case left, right, top, bottom
+    var title: String { ["left": "Links", "right": "Rechts", "top": "Oben", "bottom": "Unten"][rawValue]! }
+    var vertical: Bool { self == .left || self == .right } // Schubfach als Spalte (sonst Streifen)
+}
+
+/// Kante → Bundle-IDs in Stapel-Reihenfolge. Ohne gespeicherten Eintrag: Finder links.
+var assignments: [String: [String]] {
+    get {
+        guard let d = UserDefaults.standard.dictionary(forKey: "edges") else { return [Edge.left.rawValue: [finderID]] }
+        return d.compactMapValues { $0 as? [String] }
+    }
+    set { UserDefaults.standard.set(newValue, forKey: "edges") }
+}
+
+func edgeOf(_ id: String?) -> Edge? {
+    guard let id, let k = assignments.first(where: { $0.value.contains(id) })?.key else { return nil }
+    return Edge(rawValue: k)
+}
+
+/// Gemerkte Breite (links/rechts) bzw. Höhe (oben/unten) pro Kante.
+func storedSize(_ e: Edge) -> CGFloat {
+    let v = UserDefaults.standard.double(forKey: "size.\(e.rawValue)")
+    return CGFloat(v > 0 ? v : e.vertical ? 420 : 300)
+}
+
+/// Offenes Schubfach eines Space: eine Kante, darin die offenen Apps mit ihren Fenstern.
+final class Drawer {
+    let edge: Edge
+    var size: CGFloat
+    var slots: [(pid: pid_t, wins: [AXUIElement])] = [] // gemerkt: AX listet versteckte Fenster nicht mehr
+    var squeezed: [(AXUIElement, CGRect)] = []
+    init(_ e: Edge) { edge = e; size = storedSize(e) }
+    var wins: [AXUIElement] { slots.flatMap(\.wins) }
+}
+var drawers: [UInt64: Drawer] = [:] // Eintrag vorhanden = Schubfach auf diesem Space offen
+var lastPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+// @xp:drawer:auto-focus — kurz nach Verstecken/Schließen holt macOS die vorige App nach vorn – meist eine geparkte Kanten-App.
+var lastGone = Date.distantPast
+let autoFocusWindow = 0.5 // ponytail: fester Wert; gewolltes Holen einer Kanten-App so kurz danach wird ignoriert
+let hideLag = 0.15 // didHide kommt bei Raycast-Verstecken teils erst nach dem didActivate der nächsten App
+
+// MARK: Geometrie (pur, getestet in --test)
+
+/// Schubfach-Fläche in AX-Koordinaten (Origin oben links). `primary`/`visible` in NSScreen-Koordinaten (Origin unten links).
+func drawerRect(_ e: Edge, primary: CGRect, visible: CGRect, size t: CGFloat) -> CGRect {
+    let v = CGRect(x: visible.minX, y: primary.height - visible.maxY, width: visible.width, height: visible.height)
+    return switch e {
+    case .left: CGRect(x: v.minX, y: v.minY, width: t, height: v.height)
+    case .right: CGRect(x: v.maxX - t, y: v.minY, width: t, height: v.height)
+    case .top: CGRect(x: v.minX, y: v.minY, width: v.width, height: t)
+    case .bottom: CGRect(x: v.minX, y: v.maxY - t, width: v.width, height: t)
+    }
+}
+
+/// Fläche in n gleiche Fächer: Spalte untereinander, Streifen nebeneinander.
+func slotRects(_ r: CGRect, vertical: Bool, _ n: Int) -> [CGRect] {
+    (0..<n).map { i in
+        let k = CGFloat(i), c = CGFloat(n)
+        return vertical ? CGRect(x: r.minX, y: r.minY + r.height / c * k, width: r.width, height: r.height / c)
+                        : CGRect(x: r.minX + r.width / c * k, y: r.minY, width: r.width / c, height: r.height)
+    }
+}
+
+/// Neuer Frame für ein Fenster, das über die Schubfach-Linie `l` ragt; nil = kollidiert nicht.
+func squeezedFrame(_ f: CGRect, from e: Edge, line l: CGFloat) -> CGRect? {
+    var r = f
+    switch e {
+    case .left: guard f.minX < l else { return nil }; r.origin.x = l; r.size.width = max(f.maxX - l, minSize)
+    case .right: guard f.maxX > l else { return nil }; r.size.width = max(l - f.minX, minSize); r.origin.x = l - r.width
+    case .top: guard f.minY < l else { return nil }; r.origin.y = l; r.size.height = max(f.maxY - l, minSize)
+    case .bottom: guard f.maxY > l else { return nil }; r.size.height = max(l - f.minY, minSize); r.origin.y = l - r.height
+    }
+    return r
+}
+
+// MARK: AX
+
+func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+    var v: CFTypeRef?
+    return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+}
+
+func frame(_ w: AXUIElement) -> CGRect? {
+    guard let pv = attr(w, kAXPositionAttribute), let sv = attr(w, kAXSizeAttribute),
+          CFGetTypeID(pv) == AXValueGetTypeID(), CFGetTypeID(sv) == AXValueGetTypeID() else { return nil }
+    var p = CGPoint.zero, s = CGSize.zero
+    AXValueGetValue(pv as! AXValue, .cgPoint, &p)
+    AXValueGetValue(sv as! AXValue, .cgSize, &s)
+    return CGRect(origin: p, size: s)
+}
+
+@discardableResult func setPosition(_ w: AXUIElement, _ p: CGPoint) -> AXError {
+    var p = p
+    return AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &p)!)
+}
+
+func setFrame(_ w: AXUIElement, _ r: CGRect) {
+    var s = r.size
+    setPosition(w, r.origin) // pos → size → pos, sonst clampt macOS an Bildschirmrändern
+    AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &s)!)
+    setPosition(w, r.origin)
+}
+
+var finderApp: NSRunningApplication? { NSRunningApplication.runningApplications(withBundleIdentifier: finderID).first }
+
+/// AX liefert nur Fenster des aktuellen Space → pro-Space-Verhalten gratis.
+func windows(_ pid: pid_t) -> [AXUIElement] {
+    guard let v = attr(AXUIElementCreateApplication(pid), kAXWindowsAttribute) else { return [] }
+    // ponytail: Info-/Kopierfenster nicht gesondert gefiltert (Schritt 2)
+    return (v as? [AXUIElement] ?? []).filter {
+        attr($0, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole && attr($0, kAXMinimizedAttribute) as? Bool != true
+    }
+}
+
+func space() -> UInt64 { CGSGetActiveSpace(CGSMainConnectionID()) }
+var primary: NSScreen { NSScreen.screens[0] } // ponytail: nur Hauptdisplay, Multi-Display = Spec Punkt 10
+
+// MARK: Schubfach
+
+/// Innere Kante der Schubfach-Fenster (wie sie wirklich liegen, Apps können Mindestgrößen erzwingen).
+func line(_ d: Drawer) -> CGFloat? {
+    let fs = d.wins.compactMap(frame)
+    return switch d.edge {
+    case .left: fs.map(\.maxX).max()
+    case .right: fs.map(\.minX).min()
+    case .top: fs.map(\.maxY).max()
+    case .bottom: fs.map(\.minY).min()
+    }
+}
+
+func squeeze(_ pid: pid_t, into d: Drawer) {
+    guard let v = attr(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute), let l = line(d) else { return }
+    guard CFGetTypeID(v) == AXUIElementGetTypeID() else { return }
+    let win = v as! AXUIElement // nach Typprüfung sicher
+    guard !d.squeezed.contains(where: { CFEqual($0.0, win) }), let f = frame(win), let n = squeezedFrame(f, from: d.edge, line: l) else { return }
+    d.squeezed.append((win, f))
+    setFrame(win, n)
+}
+
+/// Fenster in die Fächer legen (außer `skip`, das der User gerade zieht); gestauchte Fenster folgen der Linie.
+func layout(_ d: Drawer, skip: AXUIElement? = nil) {
+    let wins = d.wins
+    let rects = slotRects(drawerRect(d.edge, primary: primary.frame, visible: primary.visibleFrame, size: d.size), vertical: d.edge.vertical, wins.count)
+    for (w, r) in zip(wins, rects) where skip.map({ !CFEqual($0, w) }) ?? true {
+        if let f = frame(w), abs(f.minX - r.minX) + abs(f.minY - r.minY) + abs(f.width - r.width) + abs(f.height - r.height) < 2 { continue } // Resize-Echo stoppen
+        setFrame(w, r)
+    }
+    guard let l = line(d) else { return }
+    for (sw, f) in d.squeezed { setFrame(sw, squeezedFrame(f, from: d.edge, line: l) ?? f) } // Linie vor dem Original → Original zurück
+}
+
+/// Schubfach-Fenster gezogen → neue Größe der Kante, übrige Fenster und gestauchte folgen live.
+func resized(_ w: AXUIElement) {
+    guard let d = drawers[space()], d.wins.contains(where: { CFEqual($0, w) }), let f = frame(w) else { return }
+    let t = d.edge.vertical ? f.width : f.height
+    guard abs(t - d.size) >= 1 else { return }
+    d.size = t
+    layout(d, skip: w)
+}
+
+/// Fenster geschlossen → übrige füllen neu; letztes Fenster der App zu → App verstecken.
+func windowClosed(_ pid: pid_t) {
+    guard let d = drawers[space()], let i = d.slots.firstIndex(where: { $0.pid == pid }) else { return }
+    let rest = windows(pid)
+    dlog("windowClosed: pid=\(pid) rest=\(rest.count)")
+    // Verstecken statt nur schließen: sonst bliebe die App fensterlos vorn und Raycast-Toggle würde erst „verstecken“.
+    // didHide → hidden() räumt auf wie beim normalen Zu.
+    if rest.isEmpty { lastGone = Date(); NSRunningApplication(processIdentifier: pid)?.hide() } else { d.slots[i].wins = rest; layout(d) }
+}
+
+var observers: [pid_t: AXObserver] = [:] // ponytail: Observer beendeter Apps werden nicht abgeräumt
+
+func observe(_ pid: pid_t, _ wins: [AXUIElement]) {
+    let ref = UnsafeMutableRawPointer(bitPattern: Int(pid)) // pid als refcon, Callback ist ein C-Zeiger ohne Captures
+    if observers[pid] == nil {
+        var o: AXObserver?
+        guard AXObserverCreate(pid, { _, el, n, ref in
+            let pid = pid_t(Int(bitPattern: ref))
+            switch n as String {
+            case kAXUIElementDestroyedNotification: windowClosed(pid)
+            // Fenster entsteht erst nach der Aktivierung (App ohne Fenster reaktiviert) → jetzt einrasten
+            case kAXWindowCreatedNotification:
+                if let a = NSWorkspace.shared.frontmostApplication, a.processIdentifier == pid, let e = edgeOf(a.bundleIdentifier) { open(a, at: e) }
+            default: resized(el)
+            }
+        }, &o) == .success, let o else { return }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode)
+        AXObserverAddNotification(o, AXUIElementCreateApplication(pid), kAXWindowCreatedNotification as CFString, ref)
+        observers[pid] = o
+    }
+    for w in wins { // doppelt registrieren = harmloser Fehler
+        AXObserverAddNotification(observers[pid]!, w, kAXResizedNotification as CFString, ref)
+        AXObserverAddNotification(observers[pid]!, w, kAXUIElementDestroyedNotification as CFString, ref)
+    }
+}
+
+/// App `a` ins Schubfach an Kante `e` (dient auch als Relayout). Andere Kante offen → die schließt zuerst.
+func open(_ a: NSRunningApplication, at e: Edge) {
+    let s = space(), pid = a.processIdentifier
+    if let d = drawers[s], d.edge != e { close(d) } // immer nur eine Kante offen
+    let wins = windows(pid)
+    dlog("open: \(a.bundleIdentifier ?? "?") edge=\(e.rawValue) trusted=\(AXIsProcessTrusted()) wins=\(wins.count) space=\(s) lastPid=\(lastPid ?? -1)")
+    observe(pid, wins) // auch bei 0 Fenstern: WindowCreated-Beobachter muss stehen
+    guard !wins.isEmpty else { return } // ponytail: leerer Space → nichts, siehe xp drawer:empty-space
+    let d = drawers[s] ?? Drawer(e)
+    drawers[s] = d
+    d.slots.removeAll { $0.pid == pid }
+    d.slots.append((pid, wins))
+    let order = assignments[e.rawValue] ?? []
+    let ids = Dictionary(uniqueKeysWithValues: d.slots.map { ($0.pid, NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier) })
+    d.slots.sort { (ids[$0.pid].flatMap { order.firstIndex(of: $0 ?? "") } ?? .max) < (ids[$1.pid].flatMap { order.firstIndex(of: $0 ?? "") } ?? .max) }
+    layout(d)
+    if let p = lastPid { squeeze(p, into: d) }
+}
+
+/// Fenster offscreen parken. App nur sichtbar lassen, wenn sie auf einem anderen Space im offenen Schubfach liegt
+/// (Hide wirkt auf allen Spaces) – sonst echt verstecken: geparkte Fenster holt macOS beim Space-Wechsel zurück auf den Schirm.
+func park(_ wins: [AXUIElement], unhide a: NSRunningApplication?) {
+    guard let a, drawers.values.contains(where: { $0.slots.contains { $0.pid == a.processIdentifier } }) else {
+        dlog("park: hide \(a?.bundleIdentifier ?? "?")")
+        _ = a?.hide(); return
+    }
+    let p = primary.frame
+    let corner = CGPoint(x: p.maxX - 1, y: p.height - 1) // AeroSpace-Trick: Ecke unten rechts
+    for w in wins { setPosition(w, corner) }
+    a.unhide()
+    for w in wins { setPosition(w, corner) } // falls Parken im versteckten Zustand nicht griff
+}
+
+/// Ganze Kante zu: gestauchte Fenster zurück, alle Schubfach-Fenster parken, Größe merken.
+func close(_ d: Drawer) {
+    dlog("close: edge=\(d.edge.rawValue) apps=\(d.slots.count)")
+    drawers = drawers.filter { $0.value !== d }
+    for (w, f) in d.squeezed { setFrame(w, f) }
+    for s in d.slots { park(s.wins, unhide: NSRunningApplication(processIdentifier: s.pid)) }
+    UserDefaults.standard.set(Double(d.size), forKey: "size.\(d.edge.rawValue)")
+}
+
+/// App versteckt → aus dem Schubfach; letzte App raus → Kante zu.
+func hidden(_ a: NSRunningApplication) {
+    guard let d = drawers[space()], let i = d.slots.firstIndex(where: { $0.pid == a.processIdentifier }) else { return }
+    if d.slots.count == 1 { return close(d) }
+    park(d.slots.remove(at: i).wins, unhide: a)
+    dlog("hidden: \(a.bundleIdentifier ?? "?") rest=\(d.slots.count)")
+    layout(d)
+}
+
+// MARK: ⌘N
+
+/// ⌘N ohne Shift/Option/Control (⌘⇧N = neuer Ordner bleibt bei Finder).
+func isCmdN(_ e: CGEvent) -> Bool {
+    e.getIntegerValueField(.keyboardEventKeycode) == 45 // kVK_ANSI_N
+        && e.flags.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]) == .maskCommand
+}
+
+/// Neues Finder-Fenster im Ordner des vorderen Fensters, danach in die Spalte einsortieren.
+/// osascript als eigener Prozess: blockiert den Main-Thread (und damit den Event-Tap) nicht.
+func newFinderWindow() {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+    p.arguments = ["-e", """
+        tell application "Finder"
+            try
+                make new Finder window to (target of front Finder window)
+            on error
+                make new Finder window
+            end try
+        end tell
+        """]
+    // ponytail: feste Wartezeit, bis AX das neue Fenster listet; kAXWindowCreated (Schritt 2), falls das wackelt
+    p.terminationHandler = { p in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            dlog("cmdN status=\(p.terminationStatus)")
+            if let f = finderApp, let e = edgeOf(finderID) { open(f, at: e) }
+        }
+    }
+    do { try p.run() } catch { dlog("cmdN: \(error)") }
+}
+
+var tap: CFMachPort?
+
+// Debug-Log nach ~/Library/Logs/EdgeDrawer.log, aktivieren: defaults write de.heydt.edgedrawer debug -bool true
+func dlog(_ m: String) {
+    guard UserDefaults.standard.bool(forKey: "debug") else { return }
+    let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/EdgeDrawer.log").path
+    let line = "\(Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(Date())) \(m)\n"
+    if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); h.closeFile() }
+    else { try? line.write(toFile: path, atomically: false, encoding: .utf8) }
+}
+
+// MARK: Kanten belegen (Overlay)
+
+struct AppEntry { let name: String, id: String, url: URL }
+
+func installedApps() -> [AppEntry] {
+    let fm = FileManager.default
+    let dirs = ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", NSHomeDirectory() + "/Applications"]
+    let urls = dirs.flatMap { (try? fm.contentsOfDirectory(at: URL(fileURLWithPath: $0), includingPropertiesForKeys: nil)) ?? [] }
+        .filter { $0.pathExtension == "app" } + [URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")]
+    var seen = Set<String>()
+    return urls.compactMap { u in
+        guard let id = Bundle(url: u)?.bundleIdentifier, seen.insert(id).inserted else { return nil }
+        let n = fm.displayName(atPath: u.path)
+        return AppEntry(name: n.hasSuffix(".app") ? String(n.dropLast(4)) : n, id: id, url: u)
+    }
+}
+
+/// Treffer-Reihenfolge: Namensanfang vor Wortanfang vor irgendwo, dann alphabetisch. Leere Suche = alle.
+func rank(_ query: String, _ names: [String]) -> [Int] {
+    let q = query.lowercased()
+    func score(_ n: String) -> Int? { q.isEmpty || n.hasPrefix(q) ? 0 : n.contains(" " + q) ? 1 : n.contains(q) ? 2 : nil }
+    return names.indices.compactMap { i in score(names[i].lowercased()).map { ($0, names[i].lowercased(), i) } }
+        .sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
+}
+
+final class OverlayWindow: NSWindow {
+    var onEscape: () -> Void = {}
+    override var canBecomeKey: Bool { true }
+    override func keyDown(with e: NSEvent) { if e.keyCode == 53 { onEscape() } else { super.keyDown(with: e) } }
+}
+
+/// Klickfläche; `grabsChildren` = Klicks auf Icons/Labels zählen als Klick auf die Fläche.
+final class Hit: NSView {
+    var onClick: () -> Void = {}
+    var grabsChildren = true
+    override func hitTest(_ p: NSPoint) -> NSView? {
+        let v = super.hitTest(p)
+        return grabsChildren && v != nil ? self : v
+    }
+    override func mouseDown(with e: NSEvent) { onClick() }
+}
+
+/// Vollbild-Overlay: vier leuchtende Kanten mit App-Icon bzw. „+“; Klick → Suche, Enter belegt.
+final class Picker: NSObject, NSTextFieldDelegate {
+    var window: OverlayWindow?
+    var apps: [AppEntry] = []
+    var editing: Edge?
+    var hits: [Int] = [] // Indizes in apps, gerankt
+    var cursor = 0
+    let field = NSTextField()
+    let rows = NSView()
+    let band: CGFloat = 150, rowH: CGFloat = 34, maxRows = 8
+
+    @objc func show() {
+        apps = installedApps()
+        editing = nil
+        if window == nil {
+            let w = OverlayWindow(contentRect: primary.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            w.isOpaque = false
+            w.backgroundColor = .clear
+            w.level = .screenSaver
+            w.isReleasedWhenClosed = false
+            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            w.onEscape = { [unowned self] in escape() }
+            field.font = .systemFont(ofSize: 16)
+            field.placeholderString = "Programm suchen …"
+            field.delegate = self
+            window = w
+        }
+        window!.setFrame(primary.frame, display: false)
+        render()
+        window!.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func escape() {
+        if editing != nil { editing = nil; render() } else { window?.orderOut(nil); NSApp.hide(nil) } // hide → vorige App wieder vorn
+    }
+
+    func render() {
+        guard let w = window else { return }
+        let b = Hit(frame: NSRect(origin: .zero, size: primary.frame.size))
+        b.grabsChildren = false
+        b.wantsLayer = true
+        b.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.25).cgColor // fängt Klicks ab, transparente Fläche ließe sie durch
+        b.onClick = { [unowned self] in escape() }
+        for e in Edge.allCases { b.addSubview(edgeView(e, in: b.bounds)) }
+        if let e = editing { b.addSubview(searchBox(e, in: b.bounds)) }
+        w.contentView = b
+        if editing != nil { w.makeFirstResponder(field) }
+    }
+
+    func edgeView(_ e: Edge, in r: NSRect) -> NSView {
+        let f = switch e {
+        case .left: NSRect(x: 0, y: band, width: band, height: r.height - 2 * band)
+        case .right: NSRect(x: r.width - band, y: band, width: band, height: r.height - 2 * band)
+        case .bottom: NSRect(x: band, y: 0, width: r.width - 2 * band, height: band)
+        case .top: NSRect(x: band, y: r.height - band, width: r.width - 2 * band, height: band)
+        }
+        let v = Hit(frame: f)
+        v.grabsChildren = false
+        v.onClick = { [unowned self] in add(to: e) }
+        v.wantsLayer = true
+        let ids = assignments[e.rawValue] ?? []
+        let glow = CAGradientLayer()
+        glow.frame = v.bounds
+        glow.colors = [(ids.isEmpty ? NSColor.white : .controlAccentColor).withAlphaComponent(e == editing ? 0.9 : 0.5).cgColor, NSColor.clear.cgColor]
+        (glow.startPoint, glow.endPoint) = switch e {
+        case .left: (CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5))
+        case .right: (CGPoint(x: 1, y: 0.5), CGPoint(x: 0, y: 0.5))
+        case .bottom: (CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1))
+        case .top: (CGPoint(x: 0.5, y: 1), CGPoint(x: 0.5, y: 0))
+        }
+        v.layer?.addSublayer(glow)
+        // Belegte Apps in Reihenfolge, „+“ am Ende; zentriert entlang der Kante
+        let n = ids.count + 1
+        for k in 0..<n {
+            let o = CGFloat(k) - CGFloat(n - 1) / 2
+            let c = switch e {
+            case .left: CGPoint(x: 60, y: f.height / 2 - o * 116)
+            case .right: CGPoint(x: band - 60, y: f.height / 2 - o * 116)
+            case .bottom: CGPoint(x: f.width / 2 + o * 150, y: 60)
+            case .top: CGPoint(x: f.width / 2 + o * 150, y: band - 60)
+            }
+            if k < ids.count {
+                let id = ids[k]
+                v.addSubview(tile(at: c, edge: e, id: id) { [unowned self] in assignments[e.rawValue] = ids.filter { $0 != id }; render() })
+            } else {
+                v.addSubview(tile(at: c, edge: e, id: nil) { [unowned self] in add(to: e) })
+            }
+        }
+        return v
+    }
+
+    /// Kachel um Mittelpunkt `c`: App-Icon mit × (Klick entfernt) bzw. „+“ (Klick fügt hinzu); Name zur Bildschirmmitte hin.
+    func tile(at c: CGPoint, edge e: Edge, id: String?, onClick: @escaping () -> Void) -> NSView {
+        let up = e == .bottom // unten: Name über der Kachel, sonst darunter
+        let t = Hit(frame: NSRect(x: c.x - 70, y: up ? c.y - 42 : c.y - 64, width: 140, height: 106))
+        t.onClick = onClick
+        let box = NSView(frame: NSRect(x: 28, y: up ? 0 : 22, width: 84, height: 84))
+        box.wantsLayer = true
+        box.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
+        box.layer?.cornerRadius = 18
+        let url = id.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+        if let url {
+            let icon = NSImageView(frame: NSRect(x: 10, y: 10, width: 64, height: 64))
+            icon.image = NSWorkspace.shared.icon(forFile: url.path)
+            box.addSubview(icon)
+        } else {
+            let plus = NSTextField(labelWithString: id == nil ? "+" : "?") // ? = App nicht mehr installiert
+            plus.font = .systemFont(ofSize: 44, weight: .light)
+            plus.textColor = .white
+            plus.alignment = .center
+            plus.frame = NSRect(x: 0, y: 12, width: 84, height: 56)
+            box.addSubview(plus)
+        }
+        if id != nil {
+            let x = NSTextField(labelWithString: "×")
+            x.font = .boldSystemFont(ofSize: 13)
+            x.textColor = .white
+            x.alignment = .center
+            x.wantsLayer = true
+            x.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.8).cgColor
+            x.layer?.cornerRadius = 9
+            x.frame = NSRect(x: 64, y: 64, width: 18, height: 18)
+            box.addSubview(x)
+        }
+        let name = NSTextField(labelWithString: url.map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id ?? "Hinzufügen")
+        name.textColor = .white
+        name.alignment = .center
+        name.frame = NSRect(x: 0, y: up ? 88 : 0, width: 140, height: 18)
+        t.addSubview(box)
+        t.addSubview(name)
+        return t
+    }
+
+    func add(to e: Edge) { editing = e; field.stringValue = ""; refresh(); render() }
+
+    func searchBox(_ e: Edge, in r: NSRect) -> NSView {
+        let w: CGFloat = 460, list = rowH * CGFloat(maxRows)
+        let h: CGFloat = 16 + 22 + 8 + 30 + 8 + list + 12
+        let box = Hit(frame: NSRect(x: (r.width - w) / 2, y: (r.height - h) / 2, width: w, height: h))
+        box.grabsChildren = false // Klick auf Rand schließt nicht (sonst reicht NSView ihn ans Backdrop weiter)
+        box.wantsLayer = true
+        box.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        box.layer?.cornerRadius = 14
+        let title = NSTextField(labelWithString: "\(e.title): App hinzufügen")
+        title.font = .boldSystemFont(ofSize: 15)
+        title.frame = NSRect(x: 16, y: h - 38, width: w - 32, height: 22)
+        field.frame = NSRect(x: 16, y: h - 76, width: w - 32, height: 30)
+        rows.frame = NSRect(x: 8, y: h - 84 - list, width: w - 16, height: list)
+        [title, field, rows].forEach(box.addSubview)
+        fillRows()
+        return box
+    }
+
+    func refresh() { hits = Array(rank(field.stringValue, apps.map(\.name)).prefix(maxRows)); cursor = 0 }
+
+    func fillRows() {
+        rows.subviews.forEach { $0.removeFromSuperview() }
+        for (k, i) in hits.enumerated() {
+            let a = apps[i]
+            let row = Hit(frame: NSRect(x: 0, y: rows.bounds.height - rowH * CGFloat(k + 1), width: rows.bounds.width, height: rowH))
+            row.wantsLayer = true
+            row.layer?.cornerRadius = 6
+            if k == cursor { row.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.35).cgColor }
+            row.onClick = { [unowned self] in choose(a) }
+            let icon = NSImageView(frame: NSRect(x: 8, y: 5, width: 24, height: 24))
+            icon.image = NSWorkspace.shared.icon(forFile: a.url.path)
+            let name = NSTextField(labelWithString: a.name)
+            name.frame = NSRect(x: 40, y: 8, width: row.bounds.width - 48, height: 18)
+            row.addSubview(icon)
+            row.addSubview(name)
+            rows.addSubview(row)
+        }
+    }
+
+    func choose(_ a: AppEntry) {
+        guard let e = editing else { return }
+        var m = assignments.mapValues { $0.filter { $0 != a.id } } // eine App = eine Kante
+        m[e.rawValue, default: []].append(a.id)
+        assignments = m
+        editing = nil
+        render()
+    }
+
+    func controlTextDidChange(_ n: Notification) { refresh(); fillRows() }
+
+    func control(_ c: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        switch sel {
+        case #selector(NSResponder.moveDown(_:)): cursor = max(0, min(cursor + 1, hits.count - 1))
+        case #selector(NSResponder.moveUp(_:)): cursor = max(cursor - 1, 0)
+        case #selector(NSResponder.insertNewline(_:)):
+            if hits.indices.contains(cursor) { choose(apps[hits[cursor]]) }
+            return true
+        case #selector(NSResponder.cancelOperation(_:)): escape(); return true
+        default: return false
+        }
+        fillRows()
+        return true
+    }
+}
+
+// MARK: Start
+
+if CommandLine.arguments.contains("--test") {
+    // 1440×900, Menüleiste 33px, Dock unten 70px → AX-Sichtfläche (0, 33, 1440, 797)
+    let P = CGRect(x: 0, y: 0, width: 1440, height: 900), V = CGRect(x: 0, y: 70, width: 1440, height: 797)
+    precondition(drawerRect(.left, primary: P, visible: V, size: 400) == CGRect(x: 0, y: 33, width: 400, height: 797))
+    precondition(drawerRect(.right, primary: P, visible: V, size: 400) == CGRect(x: 1040, y: 33, width: 400, height: 797))
+    precondition(drawerRect(.top, primary: P, visible: V, size: 300) == CGRect(x: 0, y: 33, width: 1440, height: 300))
+    precondition(drawerRect(.bottom, primary: P, visible: V, size: 300) == CGRect(x: 0, y: 530, width: 1440, height: 300))
+    let full = CGRect(x: 0, y: 33, width: 1440, height: 797)
+    precondition(squeezedFrame(full, from: .left, line: 400) == CGRect(x: 400, y: 33, width: 1040, height: 797))
+    precondition(squeezedFrame(full, from: .right, line: 1040) == CGRect(x: 0, y: 33, width: 1040, height: 797))
+    precondition(squeezedFrame(full, from: .top, line: 333) == CGRect(x: 0, y: 333, width: 1440, height: 497))
+    precondition(squeezedFrame(full, from: .bottom, line: 530) == CGRect(x: 0, y: 33, width: 1440, height: 497))
+    precondition(squeezedFrame(CGRect(x: 500, y: 0, width: 100, height: 100), from: .left, line: 400) == nil)
+    precondition(squeezedFrame(CGRect(x: 0, y: 0, width: 300, height: 100), from: .left, line: 400)!.width == minSize)
+    precondition(slotRects(CGRect(x: 0, y: 0, width: 400, height: 800), vertical: true, 2)[1] == CGRect(x: 0, y: 400, width: 400, height: 400))
+    precondition(slotRects(CGRect(x: 0, y: 0, width: 400, height: 800), vertical: false, 2)[1] == CGRect(x: 200, y: 0, width: 200, height: 800))
+    let key = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: true)!
+    key.flags = .maskCommand; precondition(isCmdN(key))
+    key.flags = [.maskCommand, .maskShift]; precondition(!isCmdN(key))
+    precondition(rank("fi", ["Wifi", "Finder", "Figma", "Mail"]) == [2, 1, 0])
+    precondition(rank("code", ["Xcode", "Visual Studio Code"]) == [1, 0])
+    precondition(rank("", ["b", "a"]) == [1, 0])
+    print("ok")
+    exit(0)
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+// Hängende App darf den Main-Thread (mit dem Event-Tap) nicht blockieren → sonst systemweiter Tastatur-Lag.
+AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
+AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
+
+/// Menü-Ziele (Top-Level-Code hat keine @objc-Selektoren).
+final class MenuActions: NSObject {
+    /// Login-Start per SMAppService; Häkchen zeigt den echten Status.
+    @objc func toggleLogin(_ m: NSMenuItem) {
+        let s = SMAppService.mainApp
+        do { if s.status == .enabled { try s.unregister() } else { try s.register() } } catch { dlog("login: \(error)") }
+        m.state = s.status == .enabled ? .on : .off
+    }
+    @objc func openAccessibility() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    }
+}
+let actions = MenuActions()
+
+let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+item.button?.title = "⇤"
+item.menu = NSMenu()
+if !AXIsProcessTrusted() {
+    item.menu!.addItem(withTitle: "Bedienungshilfen freigeben …", action: #selector(MenuActions.openAccessibility), keyEquivalent: "").target = actions
+    // Event-Tap entsteht nur beim Start und braucht die Freigabe → sobald erteilt, neu starten.
+    Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+        guard AXIsProcessTrusted() else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-n", Bundle.main.bundlePath]
+        do { try p.run() } catch { dlog("restart: \(error)") }
+        NSApp.terminate(nil)
+    }
+}
+let picker = Picker()
+item.menu!.addItem(withTitle: "Kanten belegen …", action: #selector(Picker.show), keyEquivalent: "").target = picker
+let loginMenu = item.menu!.addItem(withTitle: "Beim Login starten", action: #selector(MenuActions.toggleLogin(_:)), keyEquivalent: "")
+loginMenu.target = actions
+loginMenu.state = SMAppService.mainApp.status == .enabled ? .on : .off
+item.menu!.addItem(withTitle: "Beenden", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+let nc = NSWorkspace.shared.notificationCenter
+nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
+    guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+    dlog("activate: \(a.bundleIdentifier ?? "?")")
+    if let e = edgeOf(a.bundleIdentifier) {
+        // Kurz warten, damit ein nachzüglerndes didHide noch lastGone setzt, bevor entschieden wird.
+        let t = Date()
+        DispatchQueue.main.asyncAfter(deadline: .now() + hideLag) {
+            guard t.timeIntervalSince(lastGone) > autoFocusWindow else {
+                // Von macOS nachgeschoben, nicht vom User: Fokus zurück ans Arbeitsfenster statt Schubfach öffnen.
+                dlog("autoFocus: \(a.bundleIdentifier ?? "?") ignoriert → lastPid=\(lastPid ?? -1)")
+                if let p = lastPid { NSRunningApplication(processIdentifier: p)?.activate() }
+                return
+            }
+            open(a, at: e)
+        }
+        return
+    }
+    guard a.processIdentifier != getpid() else { return }
+    lastPid = a.processIdentifier
+    // Schubfach offen → neu aktives Fenster macht ebenfalls Platz
+    if let d = drawers[space()] { squeeze(a.processIdentifier, into: d) }
+}
+nc.addObserver(forName: NSWorkspace.didHideApplicationNotification, object: nil, queue: .main) { n in
+    guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+    dlog("hide: \(a.bundleIdentifier ?? "?")")
+    if edgeOf(a.bundleIdentifier) != nil { lastGone = Date() }
+    hidden(a)
+}
+
+// ⌘N abfangen, nur wenn Finder vorn und im offenen Schubfach dieses Space; sonst Taste unverändert durchlassen.
+tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                        eventsOfInterest: CGEventMask(1 << CGEventType.keyDown.rawValue), callback: { _, type, e, _ in
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { CGEvent.tapEnable(tap: tap!, enable: true) }
+    guard type == .keyDown, isCmdN(e), NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID,
+          let f = finderApp, drawers[space()]?.slots.contains(where: { $0.pid == f.processIdentifier }) == true
+    else { return Unmanaged.passUnretained(e) }
+    if e.getIntegerValueField(.keyboardEventAutorepeat) == 0 { DispatchQueue.main.async(execute: newFinderWindow) }
+    return nil
+}, userInfo: nil)
+if let tap {
+    CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
+} else { dlog("eventTap: erstellen fehlgeschlagen") }
+
+app.run()

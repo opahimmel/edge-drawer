@@ -1,0 +1,67 @@
+# EdgeDrawer
+
+A macOS menu bar app that turns screen edges into drawers for your apps.
+
+Assign an app to an edge. When that app becomes active, its windows slide in
+as a drawer along that edge and the active window makes room. Hide the app
+and everything snaps back. State is kept per Space. In Finder, `⌘N` opens a
+new window in the current folder.
+
+Edges are assigned from the menu bar item ("Kanten belegen …").
+Note: the UI is in German.
+
+## Requirements
+
+- macOS 26, single display
+- System Settings: turn off "When switching to an application, switch to a
+  Space with open windows"
+- Recommended: a toggle shortcut (e.g. a Raycast hotkey) that activates /
+  hides the app. EdgeDrawer has no shortcut of its own.
+
+## Install
+
+1. Download the release zip and drag `EdgeDrawer.app` to `/Applications`
+   (the login item is tied to that path).
+2. Launch it and grant Accessibility via the menu item "Bedienungshilfen
+   freigeben …". The app restarts itself afterwards.
+3. On the first `⌘N` in Finder, allow Automation access to Finder.
+
+## Permissions
+
+- Accessibility: to move and resize windows.
+- Keyboard event tap: only intercepts `⌘N` when Finder is frontmost inside
+  the drawer; every other key passes through unchanged.
+- Apple Events to Finder: to open a window in the current folder.
+- No network access, no telemetry.
+- Uses the private CGS call `CGSGetActiveSpace`, which may break with macOS
+  updates.
+
+## Build from source
+
+```sh
+./build.sh                            # ad hoc signed without a Developer ID
+EdgeDrawer.app/Contents/MacOS/EdgeDrawer --test   # self-check
+```
+
+Ad hoc builds lose the Accessibility grant on every rebuild. `./build.sh
+release` needs a Developer ID and a notarytool keychain profile named
+`edgedrawer`; it writes `dist/EdgeDrawer-<version>.zip`.
+
+Debug log:
+
+```sh
+defaults write de.heydt.edgedrawer debug -bool true
+# then see ~/Library/Logs/EdgeDrawer.log
+```
+
+## Known limitations
+
+- Main display only.
+- Single-window apps pinned to one Space (e.g. Notes): Dock → Options →
+  Assign to All Desktops.
+- `⌘N` is matched by keycode, so layouts that differ from QWERTY (e.g.
+  Dvorak) are affected.
+
+## License
+
+MIT
