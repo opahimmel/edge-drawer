@@ -7,8 +7,9 @@ as a drawer along that edge and the active window makes room. Hide the app
 and everything snaps back. State is kept per Space. In Finder, `⌘N` opens a
 new window in the current folder.
 
-Edges are assigned from the menu bar item ("Kanten belegen …").
-Note: the UI is in German.
+Click the menu bar icon to open the edge overlay: click an edge to add an app,
+the card in the middle shows setup status and settings. Right-click the icon
+to quit. Note: the UI is in German.
 
 ## Requirements
 
@@ -22,8 +23,8 @@ Note: the UI is in German.
 
 1. Download the release zip and drag `EdgeDrawer.app` to `/Applications`
    (the login item is tied to that path).
-2. Launch it and grant Accessibility via the menu item "Bedienungshilfen
-   freigeben …". The app restarts itself afterwards.
+2. Launch it; the overlay opens. Grant Accessibility via "Freigeben …" on
+   the card. The app restarts itself afterwards.
 3. On the first `⌘N` in Finder, allow Automation access to Finder.
 
 ## Permissions
