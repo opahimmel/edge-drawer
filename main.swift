@@ -3,6 +3,10 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import ServiceManagement
+import os
+
+/// Messpunkte für Instruments (Points of Interest): Aktivierung → Schubfach steht, Hide → zurück. Ohne laufende Aufnahme praktisch gratis.
+let sp = OSSignposter(subsystem: "de.heydt.edgedrawer", category: .pointsOfInterest)
 
 @_silgen_name("CGSMainConnectionID") func CGSMainConnectionID() -> Int32
 @_silgen_name("CGSGetActiveSpace") func CGSGetActiveSpace(_ cid: Int32) -> UInt64
@@ -50,7 +54,7 @@ var lastPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
 // @xp:drawer:auto-focus — kurz nach Verstecken/Schließen holt macOS die vorige App nach vorn – meist eine geparkte Kanten-App.
 var lastGone = Date.distantPast
 let autoFocusWindow = 0.5 // ponytail: fester Wert; gewolltes Holen einer Kanten-App so kurz danach wird ignoriert
-let hideLag = 0.15 // didHide kommt bei Raycast-Verstecken teils erst nach dem didActivate der nächsten App
+let hideLag = 0.04 // didHide kommt bei Raycast-Verstecken teils erst nach dem didActivate der nächsten App
 
 // MARK: Geometrie (pur, getestet in --test)
 
@@ -139,10 +143,10 @@ func line(_ d: Drawer) -> CGFloat? {
 }
 
 func squeeze(_ pid: pid_t, into d: Drawer) {
-    guard let v = attr(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute), let l = line(d) else { return }
-    guard CFGetTypeID(v) == AXUIElementGetTypeID() else { return }
+    guard let v = attr(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return }
     let win = v as! AXUIElement // nach Typprüfung sicher
-    guard !d.squeezed.contains(where: { CFEqual($0.0, win) }), let f = frame(win), let n = squeezedFrame(f, from: d.edge, line: l) else { return }
+    // Schon gestaucht (z. B. beim Zu) → raus, bevor line() die Schubfach-Fenster per AX abfragt (~30 ms).
+    guard !d.squeezed.contains(where: { CFEqual($0.0, win) }), let l = line(d), let f = frame(win), let n = squeezedFrame(f, from: d.edge, line: l) else { return }
     d.squeezed.append((win, f))
     setFrame(win, n)
 }
@@ -206,6 +210,8 @@ func observe(_ pid: pid_t, _ wins: [AXUIElement]) {
 
 /// App `a` ins Schubfach an Kante `e` (dient auch als Relayout). Andere Kante offen → die schließt zuerst.
 func open(_ a: NSRunningApplication, at e: Edge) {
+    let st = sp.beginInterval("open()", id: sp.makeSignpostID())
+    defer { sp.endInterval("open()", st) }
     let s = space(), pid = a.processIdentifier
     if let d = drawers[s], d.edge != e { close(d) } // immer nur eine Kante offen
     let wins = windows(pid)
@@ -239,6 +245,8 @@ func park(_ wins: [AXUIElement], unhide a: NSRunningApplication?) {
 
 /// Ganze Kante zu: gestauchte Fenster zurück, alle Schubfach-Fenster parken, Größe merken.
 func close(_ d: Drawer) {
+    let st = sp.beginInterval("close()", id: sp.makeSignpostID())
+    defer { sp.endInterval("close()", st) }
     dlog("close: edge=\(d.edge.rawValue) apps=\(d.slots.count)")
     drawers = drawers.filter { $0.value !== d }
     for (w, f) in d.squeezed { setFrame(w, f) }
@@ -335,6 +343,7 @@ func registerHotkeys(_ on: Bool = true) {
 /// Vorn → verstecken, sonst holen (startet bzw. öffnet ein Fenster wie Dock-Klick). Schubfach macht die Engine über didActivate/didHide.
 func toggleApp(_ id: String) {
     dlog("hotkey: \(id)")
+    sp.emitEvent("Kurzbefehl", "\(id, privacy: .public)")
     if let a = NSWorkspace.shared.frontmostApplication, a.bundleIdentifier == id { a.hide(); return }
     guard let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return }
     NSWorkspace.shared.openApplication(at: u, configuration: NSWorkspace.OpenConfiguration())
@@ -731,27 +740,30 @@ nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: 
     if let e = edgeOf(a.bundleIdentifier) {
         // Kurz warten, damit ein nachzüglerndes didHide noch lastGone setzt, bevor entschieden wird.
         let t = Date()
+        let iv = sp.beginInterval("auf", id: sp.makeSignpostID(), "\(a.bundleIdentifier ?? "?", privacy: .public)") // inkl. hideLag-Wartezeit
         DispatchQueue.main.asyncAfter(deadline: .now() + hideLag) {
             guard t.timeIntervalSince(lastGone) > autoFocusWindow else {
                 // Von macOS nachgeschoben, nicht vom User: Fokus zurück ans Arbeitsfenster statt Schubfach öffnen.
                 dlog("autoFocus: \(a.bundleIdentifier ?? "?") ignoriert → lastPid=\(lastPid ?? -1)")
+                sp.endInterval("auf", iv, "autoFocus")
                 if let p = lastPid { NSRunningApplication(processIdentifier: p)?.activate() }
                 return
             }
             open(a, at: e)
+            sp.endInterval("auf", iv)
         }
         return
     }
     guard a.processIdentifier != getpid() else { return }
     lastPid = a.processIdentifier
     // Schubfach offen → neu aktives Fenster macht ebenfalls Platz
-    if let d = drawers[space()] { squeeze(a.processIdentifier, into: d) }
+    if let d = drawers[space()] { sp.withIntervalSignpost("squeeze") { squeeze(a.processIdentifier, into: d) } }
 }
 nc.addObserver(forName: NSWorkspace.didHideApplicationNotification, object: nil, queue: .main) { n in
     guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
     dlog("hide: \(a.bundleIdentifier ?? "?")")
     if edgeOf(a.bundleIdentifier) != nil { lastGone = Date() }
-    hidden(a)
+    sp.withIntervalSignpost("zu", id: sp.makeSignpostID(), "\(a.bundleIdentifier ?? "?", privacy: .public)") { hidden(a) }
 }
 nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { n in
     guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
