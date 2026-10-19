@@ -362,9 +362,24 @@ func newFinderWindow() {
         """]
     // ponytail: feste Wartezeit, bis AX das neue Fenster listet; kAXWindowCreated (Schritt 2), falls das wackelt
     p.terminationHandler = { p in
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+        DispatchQueue.main.async {
             dlog("cmdN status=\(p.terminationStatus)")
-            if let f = finderApp, let e = edgeOf(finderID) { open(f, at: e) }
+            // Automation abgelehnt → Finders eigenes ⌘N (Standardort). Hotkey kurz weg, sonst schluckt er das synthetische ⌘N.
+            if p.terminationStatus != 0, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID {
+                dlog("cmdN: osascript gescheitert → synthetisches ⌘N")
+                cmdN(false)
+                for down in [true, false] {
+                    let ev = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: down)
+                    ev?.flags = .maskCommand
+                    ev?.post(tap: .cghidEventTap)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    cmdN(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID && edgeOf(finderID) != nil)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                if let f = finderApp, let e = edgeOf(finderID) { open(f, at: e) }
+            }
         }
     }
     do { try p.run() } catch { dlog("cmdN: \(error)") }
@@ -763,6 +778,129 @@ final class Picker: NSObject, NSTextFieldDelegate {
     }
 }
 
+// MARK: Einrichten
+
+/// Einrichtungsfenster: Zweck plus Live-Status der Voraussetzungen, je mit Knopf. Der 1-s-Timer ruft refresh().
+final class Onboarding: NSObject, NSWindowDelegate {
+    var window: NSWindow?
+    var isOpen = false // gilt auch, solange NSApp versteckt ist (dann ist isVisible false)
+    let marks = (0..<4).map { _ in NSTextField(labelWithString: "") }
+    let texts = (0..<4).map { _ in NSTextField(wrappingLabelWithString: "") }
+    let buttons = (0..<4).map { _ in NSButton(title: "", target: nil, action: #selector(Onboarding.act(_:))) }
+
+    @objc func show() {
+        if window == nil { build() }
+        isOpen = true
+        refresh()
+        NSApp.unhide(nil)
+        window!.center()
+        window!.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func build() {
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 300), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = "EdgeDrawer einrichten"
+        w.isReleasedWhenClosed = false
+        w.delegate = self
+        let intro = NSTextField(wrappingLabelWithString: "Ein Kurzbefehl (z. B. aus Raycast oder hier festgelegt) holt Finder als Schubfach an die linke Kante, das aktive Fenster macht Platz. Derselbe Kurzbefehl stellt alles zurück.")
+        intro.preferredMaxLayoutWidth = 480
+        let stack = NSStackView(views: [intro])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 16
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        for i in 0..<4 {
+            marks[i].font = .boldSystemFont(ofSize: 14)
+            marks[i].widthAnchor.constraint(equalToConstant: 18).isActive = true
+            texts[i].preferredMaxLayoutWidth = 330
+            buttons[i].target = self
+            buttons[i].tag = i
+            let row = NSStackView()
+            row.alignment = .firstBaseline
+            row.addView(marks[i], in: .leading)
+            row.addView(texts[i], in: .leading)
+            row.addView(buttons[i], in: .trailing)
+            row.widthAnchor.constraint(equalToConstant: 480).isActive = true
+            stack.addArrangedSubview(row)
+        }
+        let done = NSButton(title: "Fertig", target: self, action: #selector(finish))
+        done.keyEquivalent = "\r" // Default-Button
+        let bottom = NSStackView()
+        bottom.addView(done, in: .trailing)
+        bottom.widthAnchor.constraint(equalToConstant: 480).isActive = true
+        stack.addArrangedSubview(bottom)
+        w.contentView = stack
+        window = w
+        // Picker-Esc versteckt die ganze App → Einrichtung danach wieder nach vorn
+        NotificationCenter.default.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main) { [unowned self] _ in
+            guard isOpen else { return }
+            DispatchQueue.main.async { self.show() }
+        }
+    }
+
+    func refresh() {
+        guard isOpen, let w = window else { return }
+        let ax = AXIsProcessTrusted()
+        set(0, ax, ax ? "Bedienungshilfen freigegeben." : "Bedienungshilfen fehlen. Steht EdgeDrawer schon in der Liste und ist an? Eintrag mit − entfernen und neu hinzufügen.",
+            ax ? nil : "Freigeben …")
+        // Key fehlt = macOS-Standard „an“. Nur lesen, nie schreiben.
+        let sw = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["AppleSpacesSwitchOnActivate"] as? Bool ?? true
+        set(1, !sw, sw ? "Schreibtisch & Dock → „Beim Wechseln zu einem Programm zu einem Space mit offenen Fenstern wechseln“ ausschalten." : "Space-Wechsel beim Aktivieren ist aus.",
+            sw ? "Öffnen …" : nil)
+        let ids = Edge.allCases.flatMap { e in (assignments[e.rawValue] ?? []).map { (e, $0) } }
+        let lines = ids.map { e, id in
+            let n = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id
+            let k = hotkeys[id].map { "Kurzbefehl \(hotkeyLabel($0))" + (hotFailed.contains(id) ? " – schon von anderer App belegt" : "") }
+            return "\(e.title): \(n) · " + (k ?? "noch kein Kurzbefehl – oder Raycast nutzen")
+        }
+        let keyed = !ids.isEmpty && ids.allSatisfy { hotkeys[$0.1] != nil && !hotFailed.contains($0.1) }
+        set(2, keyed, lines.isEmpty ? "Keine Kante belegt." : lines.joined(separator: "\n"), "Kanten belegen …")
+        let st = SMAppService.mainApp.status
+        set(3, st == .enabled, st == .enabled ? "Startet beim Login." : st == .requiresApproval ? "Beim Login starten: in Anmeldeobjekte erlauben." : "Startet nicht beim Login.",
+            st == .enabled ? nil : st == .requiresApproval ? "Öffnen …" : "Einschalten")
+        // Höhe an den Inhalt anpassen, Oberkante bleibt stehen
+        let f = w.frameRect(forContentRect: NSRect(origin: .zero, size: w.contentView!.fittingSize))
+        if abs(f.height - w.frame.height) > 1 { w.setFrame(NSRect(x: w.frame.minX, y: w.frame.maxY - f.height, width: f.width, height: f.height), display: true) }
+    }
+
+    func set(_ i: Int, _ ok: Bool, _ text: String, _ button: String?) {
+        marks[i].stringValue = ok ? "✓" : "⚠︎"
+        marks[i].textColor = ok ? .systemGreen : .systemOrange
+        marks[i].setAccessibilityLabel(ok ? "erledigt" : "fehlt")
+        texts[i].stringValue = text
+        buttons[i].title = button ?? ""
+        buttons[i].isHidden = button == nil
+    }
+
+    @objc func act(_ b: NSButton) {
+        switch b.tag {
+        case 0:
+            AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
+            actions.openAccessibility()
+        case 1: NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Desktop-Settings.extension")!)
+        case 2: picker.show()
+        default:
+            let s = SMAppService.mainApp
+            if s.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() } else {
+                do { try s.register() } catch { dlog("login: \(error)") }
+                loginMenu.state = s.status == .enabled ? .on : .off
+            }
+        }
+        refresh()
+    }
+
+    @objc func finish() {
+        UserDefaults.standard.set(true, forKey: "onboarded")
+        window?.close()
+    }
+
+    func windowWillClose(_ n: Notification) {
+        isOpen = false
+        NSApp.hide(nil) // vorige App wieder vorn, wie beim Picker
+    }
+}
+
 // MARK: Start
 
 if CommandLine.arguments.contains("--test") {
@@ -803,7 +941,6 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // Hängende App darf den Main-Thread nicht ewig blockieren. Nicht kürzer: frisch gestartete Apps brauchen legitim bis ~0,4 s (gemessen).
 AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
-AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
 
 /// Menü-Ziele (Top-Level-Code hat keine @objc-Selektoren).
 final class MenuActions: NSObject {
@@ -832,18 +969,33 @@ func updateStatusIcon() {
 }
 updateStatusIcon()
 item.menu = NSMenu()
-if !AXIsProcessTrusted() {
-    item.menu!.addItem(withTitle: "Bedienungshilfen freigeben …", action: #selector(MenuActions.openAccessibility), keyEquivalent: "").target = actions
-    // Freigabe greift für laufende AX-Verbindungen nicht zuverlässig → sobald erteilt, neu starten.
-    Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-        guard AXIsProcessTrusted() else { return }
+var trusted = AXIsProcessTrusted()
+let accessMenu = item.menu!.addItem(withTitle: "Bedienungshilfen freigeben …", action: #selector(MenuActions.openAccessibility), keyEquivalent: "")
+accessMenu.target = actions
+accessMenu.isHidden = trusted
+let onboarding = Onboarding()
+item.menu!.addItem(withTitle: "Einrichten …", action: #selector(Onboarding.show), keyEquivalent: "").target = onboarding
+// Läuft immer: Freigabe erteilt → Neustart (greift für laufende AX-Verbindungen nicht zuverlässig); entzogen → Schubfächer zu, Warnung.
+let trustTimer = Timer(timeInterval: 1, repeats: true) { _ in
+    onboarding.refresh()
+    let now = AXIsProcessTrusted()
+    guard now != trusted else { return }
+    trusted = now
+    if now {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         p.arguments = ["-n", Bundle.main.bundlePath]
         do { try p.run() } catch { dlog("restart: \(error)") }
         NSApp.terminate(nil)
+        return
     }
+    dlog("Freigabe entzogen: drawers=\(drawers.count)")
+    drawers.values.forEach { close($0) } // ohne Freigabe scheitert AX vermutlich, egal
+    drawers = [:]
+    updateStatusIcon()
+    accessMenu.isHidden = false
 }
+RunLoop.main.add(trustTimer, forMode: .common) // auch bei offenem Menü
 let picker = Picker()
 item.menu!.addItem(withTitle: "Kanten belegen …", action: #selector(Picker.show), keyEquivalent: "").target = picker
 let loginMenu = item.menu!.addItem(withTitle: "Beim Login starten", action: #selector(MenuActions.toggleLogin(_:)), keyEquivalent: "")
@@ -901,5 +1053,6 @@ InstallEventHandler(GetEventDispatcherTarget(), { _, ev, _ in
 }, 1, &hotSpec, nil, nil)
 registerHotkeys()
 cmdN(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID && edgeOf(finderID) != nil)
+if !UserDefaults.standard.bool(forKey: "onboarded") || !AXIsProcessTrusted() { DispatchQueue.main.async { onboarding.show() } }
 
 app.run()
