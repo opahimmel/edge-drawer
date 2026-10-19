@@ -45,8 +45,9 @@ final class Drawer {
     let edge: Edge
     var size: CGFloat
     var slots: [(pid: pid_t, wins: [AXUIElement])] = [] // gemerkt: AX listet versteckte Fenster nicht mehr
-    var squeezed: [(AXUIElement, CGRect)] = []
-    init(_ e: Edge) { edge = e; size = storedSize(e) }
+    var squeezed: [(win: AXUIElement, orig: CGRect, set: CGRect)] = []
+    let size0: CGFloat // Größe beim Auf, für KORR breite
+    init(_ e: Edge) { edge = e; size = storedSize(e); size0 = size }
     var wins: [AXUIElement] { slots.flatMap(\.wins) }
 }
 var drawers: [UInt64: Drawer] = [:] // Eintrag vorhanden = Schubfach auf diesem Space offen
@@ -55,6 +56,9 @@ var lastPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
 var lastGone = Date.distantPast
 let autoFocusWindow = 0.5 // ponytail: fester Wert; gewolltes Holen einer Kanten-App so kurz danach wird ignoriert
 let hideLag = 0.04 // didHide kommt bei Raycast-Verstecken teils erst nach dem didActivate der nächsten App
+// Korrektur-Zähler (DIAGNOSE.md, Etappe 2): dlog("KORR <art>") – wiederauf, geschluckt, leer, verschoben, restore-fehler, breite
+var lastClose: (edge: Edge, at: Date)?
+var swallowed: (id: String, at: Date)?
 
 // MARK: Geometrie (pur, getestet in --test)
 
@@ -76,6 +80,9 @@ func slotRects(_ r: CGRect, vertical: Bool, _ n: Int) -> [CGRect] {
                         : CGRect(x: r.minX + r.width / c * k, y: r.minY, width: r.width / c, height: r.height)
     }
 }
+
+/// Summe der Abweichungen von Ursprung und Größe in px.
+func off(_ a: CGRect, _ b: CGRect) -> CGFloat { abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width) + abs(a.height - b.height) }
 
 /// Neuer Frame für ein Fenster, das über die Schubfach-Linie `l` ragt; nil = kollidiert nicht.
 func squeezedFrame(_ f: CGRect, from e: Edge, line l: CGFloat) -> CGRect? {
@@ -147,7 +154,7 @@ func squeeze(_ pid: pid_t, into d: Drawer) {
     let win = v as! AXUIElement // nach Typprüfung sicher
     // Schon gestaucht (z. B. beim Zu) → raus, bevor line() die Schubfach-Fenster per AX abfragt (~30 ms).
     guard !d.squeezed.contains(where: { CFEqual($0.0, win) }), let l = line(d), let f = frame(win), let n = squeezedFrame(f, from: d.edge, line: l) else { return }
-    d.squeezed.append((win, f))
+    d.squeezed.append((win, f, n))
     setFrame(win, n)
 }
 
@@ -156,11 +163,15 @@ func layout(_ d: Drawer, skip: AXUIElement? = nil) {
     let wins = d.wins
     let rects = slotRects(drawerRect(d.edge, primary: primary.frame, visible: primary.visibleFrame, size: d.size), vertical: d.edge.vertical, wins.count)
     for (w, r) in zip(wins, rects) where skip.map({ !CFEqual($0, w) }) ?? true {
-        if let f = frame(w), abs(f.minX - r.minX) + abs(f.minY - r.minY) + abs(f.width - r.width) + abs(f.height - r.height) < 2 { continue } // Resize-Echo stoppen
+        if let f = frame(w), off(f, r) < 2 { continue } // Resize-Echo stoppen
         setFrame(w, r)
     }
     guard let l = line(d) else { return }
-    for (sw, f) in d.squeezed { setFrame(sw, squeezedFrame(f, from: d.edge, line: l) ?? f) } // Linie vor dem Original → Original zurück
+    for i in d.squeezed.indices { // Linie vor dem Original → Original zurück
+        let s = d.squeezed[i]
+        d.squeezed[i].set = squeezedFrame(s.orig, from: d.edge, line: l) ?? s.orig
+        setFrame(s.win, d.squeezed[i].set)
+    }
 }
 
 /// Schubfach-Fenster gezogen → neue Größe der Kante, übrige Fenster und gestauchte folgen live.
@@ -217,7 +228,13 @@ func open(_ a: NSRunningApplication, at e: Edge) {
     let wins = windows(pid)
     dlog("open: \(a.bundleIdentifier ?? "?") edge=\(e.rawValue) trusted=\(AXIsProcessTrusted()) wins=\(wins.count) space=\(s) lastPid=\(lastPid ?? -1)")
     observe(pid, wins) // auch bei 0 Fenstern: WindowCreated-Beobachter muss stehen
-    guard !wins.isEmpty else { return } // ponytail: leerer Space → nichts, siehe xp drawer:empty-space
+    guard !wins.isEmpty else { // ponytail: leerer Space → nichts, siehe xp drawer:empty-space
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { // kein WindowCreated-open in 1 s → User sah nichts
+            if drawers[s]?.slots.contains(where: { $0.pid == pid }) != true { dlog("KORR leer \(a.bundleIdentifier ?? "?")") }
+        }
+        return
+    }
+    if drawers[s] == nil, let c = lastClose, c.edge == e, Date().timeIntervalSince(c.at) < 2 { dlog("KORR wiederauf edge=\(e.rawValue)") }
     let d = drawers[s] ?? Drawer(e)
     drawers[s] = d
     d.slots.removeAll { $0.pid == pid }
@@ -249,7 +266,13 @@ func close(_ d: Drawer) {
     defer { sp.endInterval("close()", st) }
     dlog("close: edge=\(d.edge.rawValue) apps=\(d.slots.count)")
     drawers = drawers.filter { $0.value !== d }
-    for (w, f) in d.squeezed { setFrame(w, f) }
+    lastClose = (d.edge, Date())
+    for (w, f, n) in d.squeezed {
+        if debug, let g = frame(w), off(g, n) > 2 { dlog("KORR verschoben \(n) → \(g)") } // User hat das gestauchte Fenster bewegt
+        setFrame(w, f)
+        if debug, let g = frame(w), off(g, f) > 2 { dlog("KORR restore-fehler \(f) → \(g)") }
+    }
+    if abs(d.size - d.size0) >= 1 { dlog("KORR breite edge=\(d.edge.rawValue) \(Int(d.size0)) → \(Int(d.size))") }
     for s in d.slots { park(s.wins, unhide: NSRunningApplication(processIdentifier: s.pid)) }
     UserDefaults.standard.set(Double(d.size), forKey: "size.\(d.edge.rawValue)")
 }
@@ -310,8 +333,9 @@ func newFinderWindow() {
 }
 
 // Debug-Log nach ~/Library/Logs/EdgeDrawer.log, aktivieren: defaults write de.heydt.edgedrawer debug -bool true
+var debug: Bool { UserDefaults.standard.bool(forKey: "debug") }
 func dlog(_ m: String) {
-    guard UserDefaults.standard.bool(forKey: "debug") else { return }
+    guard debug else { return }
     let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/EdgeDrawer.log").path
     let line = "\(Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(Date())) \(m)\n"
     if let h = FileHandle(forWritingAtPath: path) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); h.closeFile() }
@@ -682,6 +706,7 @@ if CommandLine.arguments.contains("--test") {
     precondition(squeezedFrame(CGRect(x: 0, y: 0, width: 300, height: 100), from: .left, line: 400)!.width == minSize)
     precondition(slotRects(CGRect(x: 0, y: 0, width: 400, height: 800), vertical: true, 2)[1] == CGRect(x: 0, y: 400, width: 400, height: 400))
     precondition(slotRects(CGRect(x: 0, y: 0, width: 400, height: 800), vertical: false, 2)[1] == CGRect(x: 200, y: 0, width: 200, height: 800))
+    precondition(off(CGRect(x: 0, y: 0, width: 10, height: 10), CGRect(x: 1, y: 2, width: 13, height: 6)) == 10)
     precondition(rank("fi", ["Wifi", "Finder", "Figma", "Mail"]) == [2, 1, 0])
     precondition(rank("code", ["Xcode", "Visual Studio Code"]) == [1, 0])
     precondition(rank("", ["b", "a"]) == [1, 0])
@@ -738,6 +763,7 @@ nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: 
     dlog("activate: \(a.bundleIdentifier ?? "?")")
     cmdN(a.bundleIdentifier == finderID && edgeOf(finderID) != nil)
     if let e = edgeOf(a.bundleIdentifier) {
+        if let w = swallowed, w.id == a.bundleIdentifier, Date().timeIntervalSince(w.at) < 2 { dlog("KORR geschluckt \(w.id)"); swallowed = nil }
         // Kurz warten, damit ein nachzüglerndes didHide noch lastGone setzt, bevor entschieden wird.
         let t = Date()
         let iv = sp.beginInterval("auf", id: sp.makeSignpostID(), "\(a.bundleIdentifier ?? "?", privacy: .public)") // inkl. hideLag-Wartezeit
@@ -746,6 +772,7 @@ nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: 
                 // Von macOS nachgeschoben, nicht vom User: Fokus zurück ans Arbeitsfenster statt Schubfach öffnen.
                 dlog("autoFocus: \(a.bundleIdentifier ?? "?") ignoriert → lastPid=\(lastPid ?? -1)")
                 sp.endInterval("auf", iv, "autoFocus")
+                swallowed = (a.bundleIdentifier ?? "?", Date())
                 if let p = lastPid { NSRunningApplication(processIdentifier: p)?.activate() }
                 return
             }
