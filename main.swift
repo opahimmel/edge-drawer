@@ -267,14 +267,18 @@ func terminated(_ pid: pid_t) {
 
 // MARK: ⌘N
 
-/// ⌘N ohne Shift/Option/Control (⌘⇧N = neuer Ordner bleibt bei Finder).
-func isCmdN(_ e: CGEvent) -> Bool {
-    e.getIntegerValueField(.keyboardEventKeycode) == 45 // kVK_ANSI_N
-        && e.flags.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]) == .maskCommand
+/// ⌘N als Carbon-Hotkey, nur solange Finder an einer Kante vorn ist (⌘⇧N = neuer Ordner bleibt bei Finder).
+/// Kein Event-Tap: der hielte jede Taste systemweit an unserem Main-Thread fest, eine hängende App = Tastatur-Lag.
+var cmdNRef: EventHotKeyRef?
+let cmdNID: UInt32 = 0xFFFF // außerhalb der hotIDs-Indizes
+func cmdN(_ on: Bool) {
+    guard on != (cmdNRef != nil) else { return }
+    if let r = cmdNRef { UnregisterEventHotKey(r); cmdNRef = nil; return }
+    RegisterEventHotKey(45, UInt32(cmdKey), EventHotKeyID(signature: 0x45445257, id: cmdNID), GetEventDispatcherTarget(), 0, &cmdNRef) // 45 = kVK_ANSI_N
 }
 
 /// Neues Finder-Fenster im Ordner des vorderen Fensters, danach in die Spalte einsortieren.
-/// osascript als eigener Prozess: blockiert den Main-Thread (und damit den Event-Tap) nicht.
+/// osascript als eigener Prozess: blockiert den Main-Thread nicht. Ohne Finder-Fenster → neues am Standardort, wie Finders eigenes ⌘N.
 func newFinderWindow() {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -296,8 +300,6 @@ func newFinderWindow() {
     }
     do { try p.run() } catch { dlog("cmdN: \(error)") }
 }
-
-var tap: CFMachPort?
 
 // Debug-Log nach ~/Library/Logs/EdgeDrawer.log, aktivieren: defaults write de.heydt.edgedrawer debug -bool true
 func dlog(_ m: String) {
@@ -671,9 +673,6 @@ if CommandLine.arguments.contains("--test") {
     precondition(squeezedFrame(CGRect(x: 0, y: 0, width: 300, height: 100), from: .left, line: 400)!.width == minSize)
     precondition(slotRects(CGRect(x: 0, y: 0, width: 400, height: 800), vertical: true, 2)[1] == CGRect(x: 0, y: 400, width: 400, height: 400))
     precondition(slotRects(CGRect(x: 0, y: 0, width: 400, height: 800), vertical: false, 2)[1] == CGRect(x: 200, y: 0, width: 200, height: 800))
-    let key = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: true)!
-    key.flags = .maskCommand; precondition(isCmdN(key))
-    key.flags = [.maskCommand, .maskShift]; precondition(!isCmdN(key))
     precondition(rank("fi", ["Wifi", "Finder", "Figma", "Mail"]) == [2, 1, 0])
     precondition(rank("code", ["Xcode", "Visual Studio Code"]) == [1, 0])
     precondition(rank("", ["b", "a"]) == [1, 0])
@@ -684,7 +683,7 @@ if CommandLine.arguments.contains("--test") {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-// Hängende App darf den Main-Thread (mit dem Event-Tap) nicht blockieren → sonst systemweiter Tastatur-Lag.
+// Hängende App darf den Main-Thread nicht ewig blockieren. Nicht kürzer: frisch gestartete Apps brauchen legitim bis ~0,4 s (gemessen).
 AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
 AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
 
@@ -707,7 +706,7 @@ item.button?.title = "⇤"
 item.menu = NSMenu()
 if !AXIsProcessTrusted() {
     item.menu!.addItem(withTitle: "Bedienungshilfen freigeben …", action: #selector(MenuActions.openAccessibility), keyEquivalent: "").target = actions
-    // Event-Tap entsteht nur beim Start und braucht die Freigabe → sobald erteilt, neu starten.
+    // Freigabe greift für laufende AX-Verbindungen nicht zuverlässig → sobald erteilt, neu starten.
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
         guard AXIsProcessTrusted() else { return }
         let p = Process()
@@ -728,6 +727,7 @@ let nc = NSWorkspace.shared.notificationCenter
 nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
     guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
     dlog("activate: \(a.bundleIdentifier ?? "?")")
+    cmdN(a.bundleIdentifier == finderID && edgeOf(finderID) != nil)
     if let e = edgeOf(a.bundleIdentifier) {
         // Kurz warten, damit ein nachzüglerndes didHide noch lastGone setzt, bevor entschieden wird.
         let t = Date()
@@ -763,23 +763,10 @@ var hotSpec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: 
 InstallEventHandler(GetEventDispatcherTarget(), { _, ev, _ in
     var hk = EventHotKeyID()
     GetEventParameter(ev, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
-    if hotIDs.indices.contains(Int(hk.id)) { toggleApp(hotIDs[Int(hk.id)]) }
+    if hk.id == cmdNID { newFinderWindow() } else if hotIDs.indices.contains(Int(hk.id)) { toggleApp(hotIDs[Int(hk.id)]) }
     return noErr
 }, 1, &hotSpec, nil, nil)
 registerHotkeys()
-
-// ⌘N abfangen, nur wenn Finder vorn und im offenen Schubfach dieses Space; sonst Taste unverändert durchlassen.
-tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-                        eventsOfInterest: CGEventMask(1 << CGEventType.keyDown.rawValue), callback: { _, type, e, _ in
-    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { CGEvent.tapEnable(tap: tap!, enable: true) }
-    guard type == .keyDown, isCmdN(e), NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID,
-          let f = finderApp, drawers[space()]?.slots.contains(where: { $0.pid == f.processIdentifier }) == true
-    else { return Unmanaged.passUnretained(e) }
-    if e.getIntegerValueField(.keyboardEventAutorepeat) == 0 { DispatchQueue.main.async(execute: newFinderWindow) }
-    return nil
-}, userInfo: nil)
-if let tap {
-    CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
-} else { dlog("eventTap: erstellen fehlgeschlagen") }
+cmdN(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID && edgeOf(finderID) != nil)
 
 app.run()
