@@ -369,9 +369,11 @@ func newFinderWindow() {
             if p.terminationStatus != 0, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID {
                 dlog("cmdN: osascript gescheitert → synthetisches ⌘N")
                 cmdN(false)
-                for down in [true, false] {
-                    let ev = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: down)
-                    ev?.flags = .maskCommand
+                // Echte ⌘-Down/Up nötig, nur Flags reicht Finder nicht (xp drawer:cmd-n). 55 = ⌘, 45 = N
+                let src = CGEventSource(stateID: .hidSystemState)
+                for (key, down) in [(55, true), (45, true), (45, false), (55, false)] as [(CGKeyCode, Bool)] {
+                    let ev = CGEvent(keyboardEventSource: src, virtualKey: key, keyDown: down)
+                    ev?.flags = key == 55 && !down ? [] : .maskCommand
                     ev?.post(tap: .cghidEventTap)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
