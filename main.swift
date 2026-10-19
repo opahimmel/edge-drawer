@@ -466,6 +466,15 @@ func installedApps() -> [AppEntry] {
     }
 }
 
+/// x-Versätze der Kacheln an der oberen Kante ab Bildschirmmitte. Mit Notch (`gap` = Breite + Rand) links und rechts davon, ungerade Zahl → eine mehr links.
+func topOffsets(_ n: Int, gap: CGFloat) -> [CGFloat] {
+    let m = gap > 0 ? n + n % 2 : n
+    return (0..<n).map { k in
+        let o = (CGFloat(k) - CGFloat(m - 1) / 2) * 150
+        return gap > 0 ? o + (o < 0 ? -gap / 2 : gap / 2) : o
+    }
+}
+
 /// Treffer-Reihenfolge: Namensanfang vor Wortanfang vor irgendwo, dann alphabetisch. Leere Suche = alle.
 func rank(_ query: String, _ names: [String]) -> [Int] {
     let q = query.lowercased()
@@ -698,12 +707,14 @@ final class Picker: NSObject, NSTextFieldDelegate {
         v.layer?.addSublayer(glow)
         // Belegte Apps in Reihenfolge, „+“ am Ende; zentriert entlang der Kante
         let n = ids.count + 1
+        let notch = primary.auxiliaryTopLeftArea.flatMap { l in primary.auxiliaryTopRightArea.map { $0.minX - l.maxX + 20 } } ?? 0
+        let tops = topOffsets(n, gap: notch)
         for k in 0..<n {
             let o = CGFloat(k) - CGFloat(n - 1) / 2
             let c = switch e {
             case .left: CGPoint(x: 70, y: f.height / 2 - o * 146 + 15)
             case .right: CGPoint(x: band - 70, y: f.height / 2 - o * 146 + 15)
-            case .top: CGPoint(x: f.width / 2 + o * 150, y: band - 50)
+            case .top: CGPoint(x: f.width / 2 + tops[k], y: band - 50)
             }
             if k < ids.count {
                 let id = ids[k]
@@ -921,6 +932,10 @@ if CommandLine.arguments.contains("--test") {
     precondition(rank("code", ["Xcode", "Visual Studio Code"]) == [1, 0])
     precondition(rank("", ["b", "a"]) == [1, 0])
     precondition(hotkeyLabel([49, cmdKey | controlKey]) == "⌃⌘ Space")
+    precondition(topOffsets(3, gap: 0) == [-150, 0, 150])
+    precondition(topOffsets(2, gap: 200) == [-175, 175])
+    precondition(topOffsets(1, gap: 200) == [-175])
+    precondition(topOffsets(3, gap: 200) == [-325, -175, 175])
     print("ok")
     exit(0)
 }
