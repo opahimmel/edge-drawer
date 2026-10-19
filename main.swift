@@ -54,6 +54,7 @@ var drawers: [UInt64: Drawer] = [:] // Eintrag vorhanden = Schubfach auf diesem 
 var lastPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
 // @xp:drawer:auto-focus — kurz nach Verstecken/Schließen holt macOS die vorige App nach vorn – meist eine geparkte Kanten-App.
 var lastGone = Date.distantPast
+var lastGonePid: pid_t? // die gerade versteckte App holt macOS nie selbst zurück → ihr Holen ist immer der User (#13)
 let autoFocusWindow = 0.5 // ponytail: fester Wert; gewolltes Holen einer Kanten-App so kurz danach wird ignoriert
 let hideLag = 0.04 // didHide kommt bei Raycast-Verstecken teils erst nach dem didActivate der nächsten App
 // Korrektur-Zähler (DIAGNOSE.md, Etappe 2): dlog("KORR <art>") – wiederauf, geschluckt, leer, verschoben, restore-fehler, breite
@@ -214,7 +215,7 @@ func windowClosed(_ pid: pid_t) {
     dlog("windowClosed: pid=\(pid) rest=\(rest.count)")
     // Verstecken statt nur schließen: sonst bliebe die App fensterlos vorn und Raycast-Toggle würde erst „verstecken“.
     // didHide → hidden() räumt auf wie beim normalen Zu.
-    if rest.isEmpty { lastGone = Date(); NSRunningApplication(processIdentifier: pid)?.hide() } else { d.slots[i].wins = rest; layout(d) }
+    if rest.isEmpty { (lastGone, lastGonePid) = (Date(), pid); NSRunningApplication(processIdentifier: pid)?.hide() } else { d.slots[i].wins = rest; layout(d) }
 }
 
 var observers: [pid_t: AXObserver] = [:] // beendete Apps räumt terminated() ab
@@ -1014,7 +1015,7 @@ nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: 
         let t = Date()
         let iv = sp.beginInterval("auf", id: sp.makeSignpostID(), "\(a.bundleIdentifier ?? "?", privacy: .public)") // inkl. hideLag-Wartezeit
         DispatchQueue.main.asyncAfter(deadline: .now() + hideLag) {
-            guard t.timeIntervalSince(lastGone) > autoFocusWindow else {
+            guard t.timeIntervalSince(lastGone) > autoFocusWindow || a.processIdentifier == lastGonePid else {
                 // Von macOS nachgeschoben, nicht vom User: Fokus zurück ans Arbeitsfenster statt Schubfach öffnen.
                 dlog("autoFocus: \(a.bundleIdentifier ?? "?") ignoriert → lastPid=\(lastPid ?? -1)")
                 sp.endInterval("auf", iv, "autoFocus")
@@ -1035,12 +1036,12 @@ nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: 
 nc.addObserver(forName: NSWorkspace.didHideApplicationNotification, object: nil, queue: .main) { n in
     guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
     dlog("hide: \(a.bundleIdentifier ?? "?")")
-    if edgeOf(a.bundleIdentifier) != nil { lastGone = Date() }
+    if edgeOf(a.bundleIdentifier) != nil { (lastGone, lastGonePid) = (Date(), a.processIdentifier) }
     sp.withIntervalSignpost("zu", id: sp.makeSignpostID(), "\(a.bundleIdentifier ?? "?", privacy: .public)") { hidden(a) }
 }
 nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { n in
     guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-    if edgeOf(a.bundleIdentifier) != nil { lastGone = Date() } // wie bei didHide: danach nachgeschobene Kanten-App ignorieren
+    if edgeOf(a.bundleIdentifier) != nil { (lastGone, lastGonePid) = (Date(), nil) } // wie bei didHide: danach nachgeschobene Kanten-App ignorieren
     terminated(a.processIdentifier)
 }
 
