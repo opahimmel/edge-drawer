@@ -178,7 +178,7 @@ func windowClosed(_ pid: pid_t) {
     if rest.isEmpty { lastGone = Date(); NSRunningApplication(processIdentifier: pid)?.hide() } else { d.slots[i].wins = rest; layout(d) }
 }
 
-var observers: [pid_t: AXObserver] = [:] // ponytail: Observer beendeter Apps werden nicht abgeräumt
+var observers: [pid_t: AXObserver] = [:] // beendete Apps räumt terminated() ab
 
 func observe(_ pid: pid_t, _ wins: [AXUIElement]) {
     let ref = UnsafeMutableRawPointer(bitPattern: Int(pid)) // pid als refcon, Callback ist ein C-Zeiger ohne Captures
@@ -253,6 +253,16 @@ func hidden(_ a: NSRunningApplication) {
     park(d.slots.remove(at: i).wins, unhide: a)
     dlog("hidden: \(a.bundleIdentifier ?? "?") rest=\(d.slots.count)")
     layout(d)
+}
+
+/// App beendet (⌘Q, Absturz, Finder-Neustart) → kein didHide. Slot auf allen Spaces raus, sonst bleibt er tot und die Kante schließt nie.
+func terminated(_ pid: pid_t) {
+    if let o = observers.removeValue(forKey: pid) { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode) }
+    for d in drawers.values where d.slots.contains(where: { $0.pid == pid }) {
+        d.slots.removeAll { $0.pid == pid }
+        dlog("terminated: pid=\(pid) rest=\(d.slots.count)")
+        if d.slots.isEmpty { close(d) } else { layout(d) }
+    }
 }
 
 // MARK: ⌘N
@@ -742,6 +752,11 @@ nc.addObserver(forName: NSWorkspace.didHideApplicationNotification, object: nil,
     dlog("hide: \(a.bundleIdentifier ?? "?")")
     if edgeOf(a.bundleIdentifier) != nil { lastGone = Date() }
     hidden(a)
+}
+nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { n in
+    guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+    if edgeOf(a.bundleIdentifier) != nil { lastGone = Date() } // wie bei didHide: danach nachgeschobene Kanten-App ignorieren
+    terminated(a.processIdentifier)
 }
 
 var hotSpec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
