@@ -14,10 +14,11 @@ to quit. Note: the UI is in German.
 ## Requirements
 
 - macOS 26, single display
-- System Settings: turn off "When switching to an application, switch to a
-  Space with open windows"
-- Recommended: a toggle shortcut (e.g. a Raycast hotkey) that activates /
-  hides the app. EdgeDrawer has no shortcut of its own.
+- System Settings → Desktop & Dock → Mission Control: turn off "When
+  switching to an application, switch to a Space with open windows for the
+  application" (the card in the overlay shows whether it is off)
+- A toggle shortcut per app: set it on the app's tile in the overlay, or use
+  e.g. a Raycast hotkey that activates / hides the app.
 
 ## Install
 
@@ -30,8 +31,8 @@ to quit. Note: the UI is in German.
 ## Permissions
 
 - Accessibility: to move and resize windows.
-- Keyboard event tap: only intercepts `⌘N` when Finder is frontmost inside
-  the drawer; every other key passes through unchanged.
+- Global hotkeys (Carbon, no event tap): your per-app shortcuts, plus `⌘N`
+  only while Finder is frontmost at an edge; every other key passes through.
 - Apple Events to Finder: to open a window in the current folder.
 - No network access, no telemetry.
 - Uses the private CGS call `CGSGetActiveSpace`, which may break with macOS
