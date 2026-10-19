@@ -580,7 +580,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
     }
 
     /// Overlay zu, vorige App wieder vorn (hide). Einmal geschlossen = Einrichtung gesehen.
-    func dismiss() {
+    @objc func dismiss() {
         if recording != nil { stopRecording() }
         window?.orderOut(nil)
         NSApp.hide(nil)
@@ -610,9 +610,12 @@ final class Picker: NSObject, NSTextFieldDelegate {
         intro.preferredMaxLayoutWidth = 428
         login.target = self
         login.action = #selector(toggleLogin)
-        let quit = NSButton(title: "Beenden", target: NSApp, action: #selector(NSApplication.terminate(_:)))
+        let quit = NSButton(title: "EdgeDrawer beenden", target: NSApp, action: #selector(NSApplication.terminate(_:))) // links: nicht mit „Fertig“ verwechseln
+        let done = NSButton(title: "Fertig", target: self, action: #selector(dismiss))
+        done.keyEquivalent = "\r"
         let bottom = NSStackView()
-        bottom.addView(quit, in: .trailing)
+        bottom.addView(quit, in: .leading)
+        bottom.addView(done, in: .trailing)
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 14
