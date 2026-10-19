@@ -423,13 +423,33 @@ func rank(_ query: String, _ names: [String]) -> [Int] {
 final class OverlayWindow: NSWindow {
     var onEscape: () -> Void = {}
     override var canBecomeKey: Bool { true }
-    override func keyDown(with e: NSEvent) { if e.keyCode == 53 { onEscape() } else { super.keyDown(with: e) } }
+    override func keyDown(with e: NSEvent) {
+        switch e.keyCode {
+        case 53: onEscape()
+        case 48: if e.modifierFlags.contains(.shift) { selectPreviousKeyView(nil) } else { selectNextKeyView(nil) } // Tab durch die Buttons
+        default: super.keyDown(with: e)
+        }
+    }
 }
 
 /// Klickfläche; `grabsChildren` = Klicks auf Icons/Labels zählen als Klick auf die Fläche.
+/// Mit `label` ist sie ein Accessibility-Button (VoiceOver, Tab-fokussierbar, Space/Return klickt); ohne bleibt sie stumme Fläche.
 final class Hit: NSView {
     var onClick: () -> Void = {}
     var grabsChildren = true
+    var label: String?
+    override var acceptsFirstResponder: Bool { label != nil }
+    override var canBecomeKeyView: Bool { label != nil }
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill() }
+    override func keyDown(with e: NSEvent) {
+        if [49, 36, 76].contains(e.keyCode) { onClick() } else { super.keyDown(with: e) } // Space, Return, Enter; Rest (Esc, Tab) nach oben
+    }
+    override func isAccessibilityElement() -> Bool { label != nil }
+    override func accessibilityRole() -> NSAccessibility.Role? { label != nil ? .button : super.accessibilityRole() }
+    override func accessibilityLabel() -> String? { label ?? super.accessibilityLabel() }
+    override func accessibilityPerformPress() -> Bool { onClick(); return true }
+    override func accessibilityChildren() -> [Any]? { label != nil && grabsChildren ? [] : super.accessibilityChildren() } // Blatt-Button: Icon/Name stecken im Label
     override func hitTest(_ p: NSPoint) -> NSView? {
         let v = super.hitTest(p)
         return grabsChildren && v != nil ? self : v
@@ -463,6 +483,8 @@ final class Picker: NSObject, NSTextFieldDelegate {
             w.onEscape = { [unowned self] in escape() }
             field.font = .systemFont(ofSize: 16)
             field.placeholderString = "Programm suchen …"
+            field.setAccessibilityLabel("Programm suchen")
+            w.autorecalculatesKeyViewLoop = true
             field.delegate = self
             window = w
         }
@@ -481,6 +503,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
         guard let w = window else { return }
         let b = Hit(frame: NSRect(origin: .zero, size: primary.frame.size))
         b.grabsChildren = false
+        b.label = "Schließen"
         b.wantsLayer = true
         b.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.25).cgColor // fängt Klicks ab, transparente Fläche ließe sie durch
         b.onClick = { [unowned self] in escape() }
@@ -521,7 +544,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
             }
             if k < ids.count {
                 let id = ids[k]
-                v.addSubview(tile(at: c, id: id) { [unowned self] in
+                v.addSubview(tile(at: c, edge: e, id: id) { [unowned self] in
                     assignments[e.rawValue] = ids.filter { $0 != id }
                     hotkeys[id] = nil
                     registerHotkeys()
@@ -529,16 +552,18 @@ final class Picker: NSObject, NSTextFieldDelegate {
                 })
                 v.addSubview(hotkeyPill(id, at: c))
             } else {
-                v.addSubview(tile(at: c, id: nil) { [unowned self] in add(to: e) })
+                v.addSubview(tile(at: c, edge: e, id: nil) { [unowned self] in add(to: e) })
             }
         }
         return v
     }
 
-    /// Kachel um Mittelpunkt `c`: App-Icon mit × (Klick entfernt) bzw. „+“ (Klick fügt hinzu); Name zur Bildschirmmitte hin.
-    func tile(at c: CGPoint, id: String?, onClick: @escaping () -> Void) -> NSView {
+    /// Kachel um Mittelpunkt `c`: App-Icon mit ×-Button (entfernt; Rest der Kachel tut nichts) bzw. „+“ (Klick fügt hinzu); Name zur Bildschirmmitte hin.
+    func tile(at c: CGPoint, edge e: Edge, id: String?, onClick: @escaping () -> Void) -> NSView {
         let t = Hit(frame: NSRect(x: c.x - 70, y: c.y - 64, width: 140, height: 106))
-        t.onClick = onClick
+        let appName = id.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+            .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id ?? "Hinzufügen"
+        if id == nil { t.onClick = onClick; t.label = "\(e.title): App hinzufügen" } else { t.grabsChildren = false }
         let box = NSView(frame: NSRect(x: 28, y: 22, width: 84, height: 84))
         box.wantsLayer = true
         box.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
@@ -547,27 +572,33 @@ final class Picker: NSObject, NSTextFieldDelegate {
         if let url {
             let icon = NSImageView(frame: NSRect(x: 10, y: 10, width: 64, height: 64))
             icon.image = NSWorkspace.shared.icon(forFile: url.path)
+            icon.setAccessibilityElement(false)
             box.addSubview(icon)
         } else {
             let plus = NSTextField(labelWithString: id == nil ? "+" : "?") // ? = App nicht mehr installiert
             plus.font = .systemFont(ofSize: 44, weight: .light)
             plus.textColor = .white
+            plus.setAccessibilityElement(false)
             plus.alignment = .center
             plus.frame = NSRect(x: 0, y: 12, width: 84, height: 56)
             box.addSubview(plus)
         }
         if id != nil {
-            let x = NSTextField(labelWithString: "×")
-            x.font = .boldSystemFont(ofSize: 13)
-            x.textColor = .white
-            x.alignment = .center
+            let x = Hit(frame: NSRect(x: 62, y: 62, width: 22, height: 22))
+            x.label = "\(appName) entfernen"
+            x.onClick = onClick
             x.wantsLayer = true
             x.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.8).cgColor
-            x.layer?.cornerRadius = 9
-            x.frame = NSRect(x: 64, y: 64, width: 18, height: 18)
+            x.layer?.cornerRadius = 11
+            let mark = NSTextField(labelWithString: "×")
+            mark.font = .boldSystemFont(ofSize: 13)
+            mark.textColor = .white
+            mark.alignment = .center
+            mark.frame = NSRect(x: 0, y: 2, width: 22, height: 17)
+            x.addSubview(mark)
             box.addSubview(x)
         }
-        let name = NSTextField(labelWithString: url.map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id ?? "Hinzufügen")
+        let name = NSTextField(labelWithString: appName)
         name.textColor = .white
         name.alignment = .center
         name.frame = NSRect(x: 0, y: 0, width: 140, height: 18)
@@ -581,6 +612,10 @@ final class Picker: NSObject, NSTextFieldDelegate {
         let w: CGFloat = 96, h: CGFloat = 26
         let p = Hit(frame: NSRect(x: c.x - w / 2, y: c.y - 68 - h, width: w, height: h))
         p.onClick = { [unowned self] in record(id) }
+        let appName = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+            .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id
+        p.label = recording == id ? "Kurzbefehl für \(appName): Taste drücken"
+            : hotkeys[id].map { "Kurzbefehl für \(appName): \(hotkeyLabel($0)), ändern" } ?? "Kurzbefehl für \(appName) festlegen"
         p.wantsLayer = true
         p.layer?.cornerRadius = 7
         p.layer?.borderWidth = 1
@@ -653,6 +688,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
             row.wantsLayer = true
             row.layer?.cornerRadius = 6
             if k == cursor { row.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.35).cgColor }
+            row.label = a.name
             row.onClick = { [unowned self] in choose(a) }
             let icon = NSImageView(frame: NSRect(x: 8, y: 5, width: 24, height: 24))
             icon.image = NSWorkspace.shared.icon(forFile: a.url.path)
@@ -736,7 +772,17 @@ final class MenuActions: NSObject {
 let actions = MenuActions()
 
 let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-item.button?.title = "⇤"
+/// Menüleisten-Icon: normal Schubfach-Symbol, ohne Bedienungshilfen-Freigabe Warnsymbol.
+func updateStatusIcon() {
+    let ok = AXIsProcessTrusted()
+    let label = ok ? "EdgeDrawer" : "EdgeDrawer – Bedienungshilfen fehlen"
+    let img = NSImage(systemSymbolName: ok ? "sidebar.left" : "exclamationmark.triangle", accessibilityDescription: label)
+    img?.isTemplate = true
+    item.button?.image = img
+    item.button?.toolTip = label
+    item.button?.setAccessibilityLabel(label)
+}
+updateStatusIcon()
 item.menu = NSMenu()
 if !AXIsProcessTrusted() {
     item.menu!.addItem(withTitle: "Bedienungshilfen freigeben …", action: #selector(MenuActions.openAccessibility), keyEquivalent: "").target = actions
