@@ -62,9 +62,14 @@ var swallowed: (id: String, at: Date)?
 
 // MARK: Geometrie (pur, getestet in --test)
 
-/// Schubfach-Fläche in AX-Koordinaten (Origin oben links). `primary`/`visible` in NSScreen-Koordinaten (Origin unten links).
+/// Sichtfläche (ohne Menüleiste/Dock) in AX-Koordinaten (Origin oben links). `primary`/`visible` in NSScreen-Koordinaten (Origin unten links).
+func axVisible(primary: CGRect, visible: CGRect) -> CGRect {
+    CGRect(x: visible.minX, y: primary.height - visible.maxY, width: visible.width, height: visible.height)
+}
+
+/// Schubfach-Fläche in AX-Koordinaten.
 func drawerRect(_ e: Edge, primary: CGRect, visible: CGRect, size t: CGFloat) -> CGRect {
-    let v = CGRect(x: visible.minX, y: primary.height - visible.maxY, width: visible.width, height: visible.height)
+    let v = axVisible(primary: primary, visible: visible)
     return switch e {
     case .left: CGRect(x: v.minX, y: v.minY, width: t, height: v.height)
     case .right: CGRect(x: v.maxX - t, y: v.minY, width: t, height: v.height)
@@ -84,8 +89,16 @@ func slotRects(_ r: CGRect, vertical: Bool, _ n: Int) -> [CGRect] {
 /// Summe der Abweichungen von Ursprung und Größe in px.
 func off(_ a: CGRect, _ b: CGRect) -> CGFloat { abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width) + abs(a.height - b.height) }
 
+/// `r` verschoben, bis er in `v` liegt; breiter/höher als `v` → an dessen minX/minY.
+func clamped(_ r: CGRect, into v: CGRect) -> CGRect {
+    CGRect(x: r.width > v.width ? v.minX : min(max(r.minX, v.minX), v.maxX - r.width),
+           y: r.height > v.height ? v.minY : min(max(r.minY, v.minY), v.maxY - r.height), width: r.width, height: r.height)
+}
+
 /// Neuer Frame für ein Fenster, das über die Schubfach-Linie `l` ragt; nil = kollidiert nicht.
-func squeezedFrame(_ f: CGRect, from e: Edge, line l: CGFloat) -> CGRect? {
+/// Nur wenn es die Schubfach-Fläche `a` schneidet – sonst liegt es z. B. auf einem Monitor links vom Hauptschirm.
+func squeezedFrame(_ f: CGRect, from e: Edge, line l: CGFloat, area a: CGRect) -> CGRect? {
+    guard f.intersects(a) else { return nil }
     var r = f
     switch e {
     case .left: guard f.minX < l else { return nil }; r.origin.x = l; r.size.width = max(f.maxX - l, minSize)
@@ -153,15 +166,26 @@ func squeeze(_ pid: pid_t, into d: Drawer) {
     guard let v = attr(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return }
     let win = v as! AXUIElement // nach Typprüfung sicher
     // Schon gestaucht (z. B. beim Zu) → raus, bevor line() die Schubfach-Fenster per AX abfragt (~30 ms).
-    guard !d.squeezed.contains(where: { CFEqual($0.0, win) }), let l = line(d), let f = frame(win), let n = squeezedFrame(f, from: d.edge, line: l) else { return }
-    d.squeezed.append((win, f, n))
-    setFrame(win, n)
+    guard !d.squeezed.contains(where: { CFEqual($0.0, win) }), let l = line(d), let f = frame(win),
+          let n = squeezedFrame(f, from: d.edge, line: l, area: drawerRect(d.edge, primary: primary.frame, visible: primary.visibleFrame, size: d.size)) else { return }
+    d.squeezed.append((win, f, place(win, n)))
+}
+
+/// Gestauchtes Fenster setzen. Verweigert die App die Größe (Mindestbreite) und ragt es aus der Sichtfläche → hineinschieben.
+/// Liefert den Frame, wie es wirklich liegt.
+func place(_ w: AXUIElement, _ r: CGRect) -> CGRect {
+    setFrame(w, r)
+    guard let g = frame(w) else { return r }
+    let c = clamped(g, into: axVisible(primary: primary.frame, visible: primary.visibleFrame))
+    if off(c, g) > 1 { dlog("place: ragt raus \(g) → \(c)"); setPosition(w, c.origin) }
+    return c
 }
 
 /// Fenster in die Fächer legen (außer `skip`, das der User gerade zieht); gestauchte Fenster folgen der Linie.
 func layout(_ d: Drawer, skip: AXUIElement? = nil) {
     let wins = d.wins
-    let rects = slotRects(drawerRect(d.edge, primary: primary.frame, visible: primary.visibleFrame, size: d.size), vertical: d.edge.vertical, wins.count)
+    let area = drawerRect(d.edge, primary: primary.frame, visible: primary.visibleFrame, size: d.size)
+    let rects = slotRects(area, vertical: d.edge.vertical, wins.count)
     for (w, r) in zip(wins, rects) where skip.map({ !CFEqual($0, w) }) ?? true {
         if let f = frame(w), off(f, r) < 2 { continue } // Resize-Echo stoppen
         setFrame(w, r)
@@ -169,8 +193,8 @@ func layout(_ d: Drawer, skip: AXUIElement? = nil) {
     guard let l = line(d) else { return }
     for i in d.squeezed.indices { // Linie vor dem Original → Original zurück
         let s = d.squeezed[i]
-        d.squeezed[i].set = squeezedFrame(s.orig, from: d.edge, line: l) ?? s.orig
-        setFrame(s.win, d.squeezed[i].set)
+        if let n = squeezedFrame(s.orig, from: d.edge, line: l, area: area) { d.squeezed[i].set = place(s.win, n) }
+        else { d.squeezed[i].set = s.orig; setFrame(s.win, s.orig) } // Original nicht in die Sichtfläche schieben
     }
 }
 
@@ -195,7 +219,8 @@ func windowClosed(_ pid: pid_t) {
 
 var observers: [pid_t: AXObserver] = [:] // beendete Apps räumt terminated() ab
 
-func observe(_ pid: pid_t, _ wins: [AXUIElement]) {
+/// Frisch gestartete App nimmt WindowCreated teils noch nicht an → alle 0,25 s neu, höchstens 8 Mal (`retry` zählt mit).
+func observe(_ pid: pid_t, _ wins: [AXUIElement], retry: Int = 0) {
     let ref = UnsafeMutableRawPointer(bitPattern: Int(pid)) // pid als refcon, Callback ist ein C-Zeiger ohne Captures
     if observers[pid] == nil {
         var o: AXObserver?
@@ -209,9 +234,17 @@ func observe(_ pid: pid_t, _ wins: [AXUIElement]) {
             default: resized(el)
             }
         }, &o) == .success, let o else { return }
+        let r = AXObserverAddNotification(o, AXUIElementCreateApplication(pid), kAXWindowCreatedNotification as CFString, ref)
+        guard r == .success || r == .notificationAlreadyRegistered else {
+            dlog("observe: WindowCreated pid=\(pid) fehlgeschlagen (\(r.rawValue)) Versuch \(retry + 1)")
+            if retry < 8 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { observe(pid, wins, retry: retry + 1) } }
+            return
+        }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o), .defaultMode)
-        AXObserverAddNotification(o, AXUIElementCreateApplication(pid), kAXWindowCreatedNotification as CFString, ref)
         observers[pid] = o
+        // Nachgeholt: App inzwischen vorn mit Fenstern, aber nicht im Schubfach → das verpasste Einrasten jetzt
+        if retry > 0, let a = NSWorkspace.shared.frontmostApplication, a.processIdentifier == pid, let e = edgeOf(a.bundleIdentifier),
+           drawers[space()]?.slots.contains(where: { $0.pid == pid }) != true, !windows(pid).isEmpty { return open(a, at: e) }
     }
     for w in wins { // doppelt registrieren = harmloser Fehler
         AXObserverAddNotification(observers[pid]!, w, kAXResizedNotification as CFString, ref)
@@ -278,8 +311,13 @@ func close(_ d: Drawer) {
 }
 
 /// App versteckt → aus dem Schubfach; letzte App raus → Kante zu.
+/// Nicht hier, aber auf einem anderen Space im offenen Schubfach → wieder sichtbar: Hide wirkt global, dort bleibt es offen (wie park()).
 func hidden(_ a: NSRunningApplication) {
-    guard let d = drawers[space()], let i = d.slots.firstIndex(where: { $0.pid == a.processIdentifier }) else { return }
+    let pid = a.processIdentifier
+    guard let d = drawers[space()], let i = d.slots.firstIndex(where: { $0.pid == pid }) else {
+        if drawers.values.contains(where: { $0.slots.contains { $0.pid == pid } }) { dlog("hidden: \(a.bundleIdentifier ?? "?") anderer Space → unhide"); a.unhide() }
+        return
+    }
     if d.slots.count == 1 { return close(d) }
     park(d.slots.remove(at: i).wins, unhide: a)
     dlog("hidden: \(a.bundleIdentifier ?? "?") rest=\(d.slots.count)")
@@ -699,11 +737,22 @@ if CommandLine.arguments.contains("--test") {
     precondition(drawerRect(.right, primary: P, visible: V, size: 400) == CGRect(x: 1040, y: 33, width: 400, height: 797))
     precondition(drawerRect(.top, primary: P, visible: V, size: 300) == CGRect(x: 0, y: 33, width: 1440, height: 300))
     let full = CGRect(x: 0, y: 33, width: 1440, height: 797)
-    precondition(squeezedFrame(full, from: .left, line: 400) == CGRect(x: 400, y: 33, width: 1040, height: 797))
-    precondition(squeezedFrame(full, from: .right, line: 1040) == CGRect(x: 0, y: 33, width: 1040, height: 797))
-    precondition(squeezedFrame(full, from: .top, line: 333) == CGRect(x: 0, y: 333, width: 1440, height: 497))
-    precondition(squeezedFrame(CGRect(x: 500, y: 0, width: 100, height: 100), from: .left, line: 400) == nil)
-    precondition(squeezedFrame(CGRect(x: 0, y: 0, width: 300, height: 100), from: .left, line: 400)!.width == minSize)
+    precondition(axVisible(primary: P, visible: V) == full)
+    let L = drawerRect(.left, primary: P, visible: V, size: 400), R = drawerRect(.right, primary: P, visible: V, size: 400)
+    let T = drawerRect(.top, primary: P, visible: V, size: 300)
+    precondition(squeezedFrame(full, from: .left, line: 400, area: L) == CGRect(x: 400, y: 33, width: 1040, height: 797))
+    precondition(squeezedFrame(full, from: .right, line: 1040, area: R) == CGRect(x: 0, y: 33, width: 1040, height: 797))
+    precondition(squeezedFrame(full, from: .top, line: 333, area: T) == CGRect(x: 0, y: 333, width: 1440, height: 497))
+    precondition(squeezedFrame(CGRect(x: 500, y: 0, width: 100, height: 100), from: .left, line: 400, area: L) == nil)
+    precondition(squeezedFrame(CGRect(x: 0, y: 0, width: 300, height: 100), from: .left, line: 400, area: L)!.width == minSize)
+    // Monitor links vom Hauptschirm (x < 0): minX < Linie, schneidet die Schubfach-Fläche aber nicht
+    precondition(squeezedFrame(CGRect(x: -1920, y: 0, width: 1920, height: 1080), from: .left, line: 400, area: L) == nil)
+    precondition(squeezedFrame(CGRect(x: -100, y: 33, width: 600, height: 500), from: .left, line: 400, area: L) == CGRect(x: 400, y: 33, width: 300, height: 500))
+    // App verweigert die Breite → zurück in die Sichtfläche; zu breit → an deren Rand links
+    precondition(clamped(CGRect(x: 400, y: 33, width: 1200, height: 797), into: full) == CGRect(x: 240, y: 33, width: 1200, height: 797))
+    precondition(clamped(CGRect(x: -50, y: 10, width: 500, height: 300), into: full) == CGRect(x: 0, y: 33, width: 500, height: 300))
+    precondition(clamped(CGRect(x: 400, y: 0, width: 1600, height: 900), into: full) == CGRect(x: 0, y: 33, width: 1600, height: 900))
+    precondition(clamped(CGRect(x: 400, y: 100, width: 500, height: 300), into: full) == CGRect(x: 400, y: 100, width: 500, height: 300))
     precondition(slotRects(CGRect(x: 0, y: 0, width: 400, height: 800), vertical: true, 2)[1] == CGRect(x: 0, y: 400, width: 400, height: 400))
     precondition(slotRects(CGRect(x: 0, y: 0, width: 400, height: 800), vertical: false, 2)[1] == CGRect(x: 200, y: 0, width: 200, height: 800))
     precondition(off(CGRect(x: 0, y: 0, width: 10, height: 10), CGRect(x: 1, y: 2, width: 13, height: 6)) == 10)
