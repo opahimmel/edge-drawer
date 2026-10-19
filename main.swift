@@ -503,7 +503,6 @@ final class Picker: NSObject, NSTextFieldDelegate {
         guard let w = window else { return }
         let b = Hit(frame: NSRect(origin: .zero, size: primary.frame.size))
         b.grabsChildren = false
-        b.label = "Schließen"
         b.wantsLayer = true
         b.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.25).cgColor // fängt Klicks ab, transparente Fläche ließe sie durch
         b.onClick = { [unowned self] in escape() }
