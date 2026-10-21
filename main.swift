@@ -291,6 +291,15 @@ func open(_ a: NSRunningApplication, at e: Edge) {
     if drawers[s] == nil, let c = lastClose, c.edge == e, Date().timeIntervalSince(c.at) < 2 { dlog("KORR wiederauf edge=\(e.rawValue)") }
     let d = drawers[s] ?? Drawer(e)
     drawers[s] = d
+    // @xp:drawer:all-spaces-window — Fenster auf „Allen Schreibtischen“ (Notizen) gehört nur in ein Schubfach: aus denen anderer Spaces raus,
+    // sonst bleibt dort die Kante offen, das Fenster wird hier geparkt und das Gestauchte dort nie zurückgesetzt.
+    for o in drawers.values where o !== d {
+        let n = o.wins.count
+        for i in o.slots.indices { o.slots[i].wins.removeAll { w in wins.contains { CFEqual($0, w) } } }
+        o.slots.removeAll { $0.wins.isEmpty }
+        if o.wins.count < n { dlog("open: \(n - o.wins.count) Fenster aus Schubfach anderer Space übernommen, rest=\(o.slots.count)") }
+        if o.slots.isEmpty, n > 0 { close(o) }
+    }
     d.slots.removeAll { $0.pid == pid }
     d.slots.append((pid, wins))
     let order = assignments[e.rawValue] ?? []
