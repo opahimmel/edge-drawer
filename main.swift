@@ -28,11 +28,6 @@ var assignments: [String: [String]] {
     }
     set { UserDefaults.standard.set(newValue, forKey: "edges") }
 }
-/// Apps, die auf einem Space ohne eigenes Fenster per ⌘N ein neues bekommen (statt Dock „Allen Schreibtischen“). Finder nie: Desktop-Klick aktiviert ihn (xp drawer:empty-space).
-var newWindowApps: [String] {
-    get { UserDefaults.standard.stringArray(forKey: "newWindow") ?? [] }
-    set { UserDefaults.standard.set(newValue, forKey: "newWindow") }
-}
 
 func edgeOf(_ id: String?) -> Edge? {
     guard let id, let k = assignments.first(where: { $0.value.contains(id) })?.key else { return nil }
@@ -275,14 +270,6 @@ func open(_ a: NSRunningApplication, at e: Edge) {
     dlog("open: \(a.bundleIdentifier ?? "?") edge=\(e.rawValue) trusted=\(AXIsProcessTrusted()) wins=\(wins.count) space=\(s) lastPid=\(lastPid ?? -1)")
     observe(pid, wins) // auch bei 0 Fenstern: WindowCreated-Beobachter muss stehen
     guard !wins.isEmpty else { // ponytail: leerer Space → nichts, siehe xp drawer:empty-space
-        // ⌘N-App: kurz warten, ob die App von selbst ein Fenster aufmacht (Reopen), sonst ⌘N; WindowCreated rastet es ein
-        if newWindowApps.contains(a.bundleIdentifier ?? "") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, windows(pid).isEmpty, space() == s else { return }
-                dlog("open: \(a.bundleIdentifier ?? "?") leer → ⌘N")
-                pressCmdN()
-            }
-        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { // kein WindowCreated-open in 1 s → User sah nichts
             if drawers[s]?.slots.contains(where: { $0.pid == pid }) != true { dlog("KORR leer \(a.bundleIdentifier ?? "?")") }
         }
@@ -695,7 +682,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
         set(1, !sw, sw ? "Schreibtisch & Dock → Mission Control: „Beim Programmwechsel Space auswählen, der geöffnete Fenster des Programms enthält“ ausschalten."
                        : "Space-Wechsel beim Programmwechsel ist aus.", sw ? "Öffnen …" : nil)
         let up = unpinnedApps()
-        set(3, up.isEmpty, "\(up.joined(separator: ", ")): Fenster liegt nur auf einem Schreibtisch, anderswo bleibt das Schubfach leer. Entweder „⌘N“ an der Kachel einschalten (neues Fenster je Schreibtisch) oder im Dock Rechtsklick → Optionen → „Allen Schreibtischen“ (ein Fenster für alle, beim Wechseln sichtbar solange offen).", nil)
+        set(3, up.isEmpty, "\(up.joined(separator: ", ")): Fenster liegt nur auf einem Schreibtisch, anderswo bleibt das Schubfach leer. Im Dock Rechtsklick → Optionen → „Allen Schreibtischen“.", nil)
         let st = SMAppService.mainApp.status
         login.state = st == .enabled || st == .requiresApproval ? .on : .off
         set(2, false, "Login-Start noch in den Anmeldeobjekten erlauben.", "Öffnen …")
@@ -721,10 +708,10 @@ final class Picker: NSObject, NSTextFieldDelegate {
         UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["AppleSpacesSwitchOnActivate"] as? Bool ?? true
     }
 
-    /// Kanten-Apps weder mit ⌘N-Schalter noch mit Dock-Zuweisung „Allen Schreibtischen“, ihr Fenster bleibt sonst auf seinem Space. Finder ausgenommen: hat ⌘N und viele Fenster. Nur lesen.
+    /// Kanten-Apps ohne Dock-Zuweisung „Allen Schreibtischen“, ihr Fenster bleibt sonst auf seinem Space. Finder ausgenommen: hat ⌘N und viele Fenster. Nur lesen.
     func unpinnedApps() -> [String] {
         let b = UserDefaults.standard.persistentDomain(forName: "com.apple.spaces")?["app-bindings"] as? [String: String] ?? [:]
-        return assignments.values.joined().filter { $0 != finderID && !newWindowApps.contains($0) && b[$0.lowercased()] != "AllSpaces" } // Dock speichert die ID kleingeschrieben
+        return assignments.values.joined().filter { $0 != finderID && b[$0.lowercased()] != "AllSpaces" } // Dock speichert die ID kleingeschrieben
             .map { id in NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { FileManager.default.displayName(atPath: $0.path) } ?? id }
     }
 
@@ -834,7 +821,6 @@ final class Picker: NSObject, NSTextFieldDelegate {
             x.addSubview(mark)
             box.addSubview(x)
         }
-        if let id, id != finderID { box.addSubview(newWindowToggle(id, appName)) }
         let name = NSTextField(labelWithString: appName)
         name.textColor = .white
         name.alignment = .center
@@ -842,28 +828,6 @@ final class Picker: NSObject, NSTextFieldDelegate {
         t.addSubview(box)
         t.addSubview(name)
         return t
-    }
-
-    /// Schalter „⌘N“ unten links am Icon: an = auf jedem Schreibtisch ohne Fenster ein neues per ⌘N, statt Dock „Allen Schreibtischen“.
-    func newWindowToggle(_ id: String, _ appName: String) -> NSView {
-        let on = newWindowApps.contains(id)
-        let b = Hit(frame: NSRect(x: 0, y: 0, width: 32, height: 20))
-        b.label = "\(appName): neues Fenster je Schreibtisch per ⌘N, \(on ? "an" : "aus")"
-        b.toolTip = "An: Auf einem Schreibtisch ohne \(appName)-Fenster öffnet EdgeDrawer per ⌘N ein neues – das Fenster bleibt auf seinem Schreibtisch.\nAus: Fenster im Dock „Allen Schreibtischen“ zuweisen – es folgt dann auf jeden Schreibtisch und ist beim Wechseln sichtbar, solange das Schubfach offen ist.\nNur für Apps, bei denen ⌘N ein Fenster öffnet (nicht Notizen: dort neue Notiz)."
-        b.onClick = { [unowned self] in
-            newWindowApps = on ? newWindowApps.filter { $0 != id } : newWindowApps + [id]
-            render()
-        }
-        b.wantsLayer = true
-        b.layer?.cornerRadius = 6
-        b.layer?.backgroundColor = (on ? NSColor.controlAccentColor : .black.withAlphaComponent(0.8)).cgColor
-        let t = NSTextField(labelWithString: "⌘N")
-        t.font = .systemFont(ofSize: 11, weight: .semibold)
-        t.textColor = on ? .white : .white.withAlphaComponent(0.5)
-        t.alignment = .center
-        t.frame = NSRect(x: 0, y: 2, width: 32, height: 15)
-        b.addSubview(t)
-        return b
     }
 
     /// Kurzbefehl unter Icon und Name (Icon-Mitte `c`); Klick → aufnehmen.
