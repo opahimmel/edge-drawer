@@ -17,6 +17,17 @@ to quit. Note: the UI is in German.
 - System Settings → Desktop & Dock → Mission Control: turn off "When
   switching to an application, switch to a Space with open windows for the
   application" (the card in the overlay shows whether it is off)
+- Every edge app except Finder needs one of two modes, otherwise its window
+  stays on the Desktop it was opened on and the drawer is empty everywhere
+  else (the card lists the apps still missing one):
+  - **`⌘N` per Desktop** (toggle on the app's tile): on a Desktop without a
+    window of that app, EdgeDrawer presses `⌘N` and the new window stays on
+    that Desktop. Good for Terminal. Only for apps where `⌘N` opens a window
+    (in Notes it creates a note).
+  - **All Desktops** (Dock → right-click its icon → Options → Assign to All
+    Desktops): one window shared by every Desktop. While its drawer is open,
+    that window is visible on every Desktop, also while swiping between them.
+    Needed for single-window apps like Notes.
 - A toggle shortcut per app: set it on the app's tile in the overlay, or use
   e.g. a Raycast hotkey that activates / hides the app.
 
@@ -59,8 +70,6 @@ defaults write de.heydt.edgedrawer debug -bool true
 ## Known limitations
 
 - Main display only.
-- Single-window apps pinned to one Space (e.g. Notes): Dock → Options →
-  Assign to All Desktops.
 - `⌘N` is matched by keycode, so layouts that differ from QWERTY (e.g.
   Dvorak) are affected.
 

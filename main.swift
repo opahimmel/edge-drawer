@@ -28,6 +28,11 @@ var assignments: [String: [String]] {
     }
     set { UserDefaults.standard.set(newValue, forKey: "edges") }
 }
+/// Apps, die auf einem Space ohne eigenes Fenster per ⌘N ein neues bekommen (statt Dock „Allen Schreibtischen“). Finder nie: Desktop-Klick aktiviert ihn (xp drawer:empty-space).
+var newWindowApps: [String] {
+    get { UserDefaults.standard.stringArray(forKey: "newWindow") ?? [] }
+    set { UserDefaults.standard.set(newValue, forKey: "newWindow") }
+}
 
 func edgeOf(_ id: String?) -> Edge? {
     guard let id, let k = assignments.first(where: { $0.value.contains(id) })?.key else { return nil }
@@ -263,6 +268,14 @@ func open(_ a: NSRunningApplication, at e: Edge) {
     dlog("open: \(a.bundleIdentifier ?? "?") edge=\(e.rawValue) trusted=\(AXIsProcessTrusted()) wins=\(wins.count) space=\(s) lastPid=\(lastPid ?? -1)")
     observe(pid, wins) // auch bei 0 Fenstern: WindowCreated-Beobachter muss stehen
     guard !wins.isEmpty else { // ponytail: leerer Space → nichts, siehe xp drawer:empty-space
+        // ⌘N-App: kurz warten, ob die App von selbst ein Fenster aufmacht (Reopen), sonst ⌘N; WindowCreated rastet es ein
+        if newWindowApps.contains(a.bundleIdentifier ?? "") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, windows(pid).isEmpty, space() == s else { return }
+                dlog("open: \(a.bundleIdentifier ?? "?") leer → ⌘N")
+                pressCmdN()
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { // kein WindowCreated-open in 1 s → User sah nichts
             if drawers[s]?.slots.contains(where: { $0.pid == pid }) != true { dlog("KORR leer \(a.bundleIdentifier ?? "?")") }
         }
@@ -347,6 +360,16 @@ func cmdN(_ on: Bool) {
     RegisterEventHotKey(45, UInt32(cmdKey), EventHotKeyID(signature: 0x45445257, id: cmdNID), GetEventDispatcherTarget(), 0, &cmdNRef) // 45 = kVK_ANSI_N
 }
 
+/// Synthetisches ⌘N an die vordere App. Echte ⌘-Down/Up nötig, nur Flags reicht Finder nicht (xp drawer:cmd-n). 55 = ⌘, 45 = N
+func pressCmdN() {
+    let src = CGEventSource(stateID: .hidSystemState)
+    for (key, down) in [(55, true), (45, true), (45, false), (55, false)] as [(CGKeyCode, Bool)] {
+        let ev = CGEvent(keyboardEventSource: src, virtualKey: key, keyDown: down)
+        ev?.flags = key == 55 && !down ? [] : .maskCommand
+        ev?.post(tap: .cghidEventTap)
+    }
+}
+
 /// Neues Finder-Fenster im Ordner des vorderen Fensters, danach in die Spalte einsortieren.
 /// osascript als eigener Prozess: blockiert den Main-Thread nicht. Ohne Finder-Fenster → neues am Standardort, wie Finders eigenes ⌘N.
 func newFinderWindow() {
@@ -369,13 +392,7 @@ func newFinderWindow() {
             if p.terminationStatus != 0, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID {
                 dlog("cmdN: osascript gescheitert → synthetisches ⌘N")
                 cmdN(false)
-                // Echte ⌘-Down/Up nötig, nur Flags reicht Finder nicht (xp drawer:cmd-n). 55 = ⌘, 45 = N
-                let src = CGEventSource(stateID: .hidSystemState)
-                for (key, down) in [(55, true), (45, true), (45, false), (55, false)] as [(CGKeyCode, Bool)] {
-                    let ev = CGEvent(keyboardEventSource: src, virtualKey: key, keyDown: down)
-                    ev?.flags = key == 55 && !down ? [] : .maskCommand
-                    ev?.post(tap: .cghidEventTap)
-                }
+                pressCmdN()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     cmdN(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID && edgeOf(finderID) != nil)
                 }
@@ -537,16 +554,23 @@ final class Picker: NSObject, NSTextFieldDelegate {
     // Einstellungs-Karte, einmal gebaut; der 1-s-Timer setzt nur den Status neu (render() ließe den Tastaturfokus springen)
     let card = Hit(), stack = NSStackView()
     let login = NSButton(checkboxWithTitle: "Beim Login starten", target: nil, action: nil)
-    // Zeilen: Bedienungshilfen, Space-Wechsel, Login-Erlaubnis (nur bei .requiresApproval sichtbar)
-    let marks = (0..<3).map { _ in NSTextField(labelWithString: "") }
-    let texts = (0..<3).map { _ in NSTextField(wrappingLabelWithString: "") }
-    let fixes = (0..<3).map { _ in NSButton(title: "", target: nil, action: nil) }
+    // Zeilen: Bedienungshilfen, Space-Wechsel, Login-Erlaubnis (nur bei .requiresApproval sichtbar), Dock-Zuweisung
+    let marks = (0..<4).map { _ in NSTextField(labelWithString: "") }
+    let texts = (0..<4).map { _ in NSTextField(wrappingLabelWithString: "") }
+    let fixes = (0..<4).map { _ in NSButton(title: "", target: nil, action: nil) }
     var statusRows: [NSView] = []
+    let intro = NSTextField(wrappingLabelWithString: "Belegte App aktiv → ihre Fenster kommen als Schubfach an die Kante, das aktive Fenster macht Platz. App verstecken stellt alles zurück. Kante anklicken = App hinzufügen.")
+    var showCard = false // sonst bleibt die Mitte leer
 
-    /// Menüleisten-Icon: Linksklick → Overlay, Rechts- bzw. ⌃-Klick → Mini-Menü mit „Beenden“ als Notbremse.
+    /// Menüleisten-Icon: Linksklick → Overlay, Rechts- bzw. ⌃-Klick → Mini-Menü mit Login-Start und „Beenden“ als Notbremse.
     @objc func statusClick(_ b: NSStatusBarButton) {
         guard let ev = NSApp.currentEvent, ev.type == .rightMouseUp || ev.modifierFlags.contains(.control) else { return show() }
         let m = NSMenu()
+        let st = SMAppService.mainApp.status
+        let l = m.addItem(withTitle: "Beim Login starten", action: #selector(toggleLogin), keyEquivalent: "")
+        l.target = self
+        l.state = st == .enabled || st == .requiresApproval ? .on : .off
+        m.addItem(.separator())
         m.addItem(withTitle: "Beenden", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         m.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
     }
@@ -554,6 +578,8 @@ final class Picker: NSObject, NSTextFieldDelegate {
     func show() {
         apps = installedApps()
         editing = nil
+        // Karte nur beim ersten Start oder wenn etwas fehlt
+        showCard = !UserDefaults.standard.bool(forKey: "onboarded") || !AXIsProcessTrusted() || spaceSwitchOn() || !unpinnedApps().isEmpty || SMAppService.mainApp.status == .requiresApproval
         if window == nil {
             let w = OverlayWindow(contentRect: primary.frame, styleMask: .borderless, backing: .buffered, defer: false)
             w.isOpaque = false
@@ -597,7 +623,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
         b.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.25).cgColor // fängt Klicks ab, transparente Fläche ließe sie durch
         b.onClick = { [unowned self] in escape() }
         for e in Edge.allCases { b.addSubview(edgeView(e, in: b.bounds)) }
-        if let e = editing { b.addSubview(searchBox(e, in: b.bounds)) } else { b.addSubview(card) }
+        if let e = editing { b.addSubview(searchBox(e, in: b.bounds)) } else if showCard { b.addSubview(card) }
         w.contentView = b
         if editing != nil { w.makeFirstResponder(field) } else { updateCard() }
     }
@@ -608,7 +634,6 @@ final class Picker: NSObject, NSTextFieldDelegate {
         card.layer?.cornerRadius = 14
         let title = NSTextField(labelWithString: "EdgeDrawer")
         title.font = .boldSystemFont(ofSize: 15)
-        let intro = NSTextField(wrappingLabelWithString: "Belegte App aktiv → ihre Fenster kommen als Schubfach an die Kante, das aktive Fenster macht Platz. App verstecken stellt alles zurück. Kante anklicken = App hinzufügen.")
         intro.preferredMaxLayoutWidth = 428
         login.target = self
         login.action = #selector(toggleLogin)
@@ -621,8 +646,8 @@ final class Picker: NSObject, NSTextFieldDelegate {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 14
-        stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
-        statusRows = (0..<3).map { i in
+        stack.edgeInsets = NSEdgeInsets() // Rand setzt updateCard; fittingSize zählt edgeInsets nicht zuverlässig mit
+        statusRows = (0..<4).map { i in
             marks[i].font = .boldSystemFont(ofSize: 14)
             marks[i].widthAnchor.constraint(equalToConstant: 18).isActive = true
             texts[i].preferredMaxLayoutWidth = 290
@@ -637,7 +662,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
             row.widthAnchor.constraint(equalToConstant: 428).isActive = true
             return row
         }
-        [title, intro, statusRows[0], statusRows[1], login, statusRows[2], bottom].forEach(stack.addArrangedSubview)
+        [title, intro, statusRows[0], statusRows[1], statusRows[3], login, statusRows[2], bottom].forEach(stack.addArrangedSubview)
         bottom.widthAnchor.constraint(equalToConstant: 428).isActive = true
         card.addSubview(stack)
     }
@@ -649,17 +674,20 @@ final class Picker: NSObject, NSTextFieldDelegate {
         let ax = AXIsProcessTrusted()
         set(0, ax, ax ? "Bedienungshilfen freigegeben." : "Bedienungshilfen fehlen. Steht EdgeDrawer schon in der Liste und ist an? Eintrag mit − entfernen und neu hinzufügen.",
             ax ? nil : "Freigeben …")
-        // Key fehlt = macOS-Standard „an“. Nur lesen, nie schreiben.
-        let sw = UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["AppleSpacesSwitchOnActivate"] as? Bool ?? true
+        intro.isHidden = UserDefaults.standard.bool(forKey: "onboarded")
+        let sw = spaceSwitchOn()
         set(1, !sw, sw ? "Schreibtisch & Dock → Mission Control: „Beim Programmwechsel Space auswählen, der geöffnete Fenster des Programms enthält“ ausschalten."
                        : "Space-Wechsel beim Programmwechsel ist aus.", sw ? "Öffnen …" : nil)
+        let up = unpinnedApps()
+        set(3, up.isEmpty, "\(up.joined(separator: ", ")): Fenster liegt nur auf einem Schreibtisch, anderswo bleibt das Schubfach leer. Entweder „⌘N“ an der Kachel einschalten (neues Fenster je Schreibtisch) oder im Dock Rechtsklick → Optionen → „Allen Schreibtischen“ (ein Fenster für alle, beim Wechseln sichtbar solange offen).", nil)
         let st = SMAppService.mainApp.status
         login.state = st == .enabled || st == .requiresApproval ? .on : .off
         set(2, false, "Login-Start noch in den Anmeldeobjekten erlauben.", "Öffnen …")
         statusRows[2].isHidden = st != .requiresApproval
         let s = stack.fittingSize
-        stack.frame = NSRect(origin: .zero, size: s)
-        card.frame = NSRect(x: (p.bounds.width - s.width) / 2, y: (p.bounds.height - s.height) / 2, width: s.width, height: s.height)
+        stack.frame = NSRect(origin: NSPoint(x: 16, y: 16), size: s)
+        let w = s.width + 32, h = s.height + 32
+        card.frame = NSRect(x: (p.bounds.width - w) / 2, y: (p.bounds.height - h) / 2, width: w, height: h)
     }
 
     func set(_ i: Int, _ ok: Bool, _ text: String, _ button: String?) {
@@ -669,6 +697,19 @@ final class Picker: NSObject, NSTextFieldDelegate {
         texts[i].stringValue = text
         fixes[i].title = button ?? ""
         fixes[i].isHidden = button == nil
+        statusRows[i].isHidden = ok // nur zeigen, was fehlt
+    }
+
+    /// Key fehlt = macOS-Standard „an“. Nur lesen, nie schreiben.
+    func spaceSwitchOn() -> Bool {
+        UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["AppleSpacesSwitchOnActivate"] as? Bool ?? true
+    }
+
+    /// Kanten-Apps weder mit ⌘N-Schalter noch mit Dock-Zuweisung „Allen Schreibtischen“, ihr Fenster bleibt sonst auf seinem Space. Finder ausgenommen: hat ⌘N und viele Fenster. Nur lesen.
+    func unpinnedApps() -> [String] {
+        let b = UserDefaults.standard.persistentDomain(forName: "com.apple.spaces")?["app-bindings"] as? [String: String] ?? [:]
+        return assignments.values.joined().filter { $0 != finderID && !newWindowApps.contains($0) && b[$0.lowercased()] != "AllSpaces" } // Dock speichert die ID kleingeschrieben
+            .map { id in NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { FileManager.default.displayName(atPath: $0.path) } ?? id }
     }
 
     /// Öffnet die passende Systemeinstellung; Overlay vorher zu, es liegt auf .screenSaver über allem.
@@ -777,6 +818,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
             x.addSubview(mark)
             box.addSubview(x)
         }
+        if let id, id != finderID { box.addSubview(newWindowToggle(id, appName)) }
         let name = NSTextField(labelWithString: appName)
         name.textColor = .white
         name.alignment = .center
@@ -784,6 +826,28 @@ final class Picker: NSObject, NSTextFieldDelegate {
         t.addSubview(box)
         t.addSubview(name)
         return t
+    }
+
+    /// Schalter „⌘N“ unten links am Icon: an = auf jedem Schreibtisch ohne Fenster ein neues per ⌘N, statt Dock „Allen Schreibtischen“.
+    func newWindowToggle(_ id: String, _ appName: String) -> NSView {
+        let on = newWindowApps.contains(id)
+        let b = Hit(frame: NSRect(x: 0, y: 0, width: 32, height: 20))
+        b.label = "\(appName): neues Fenster je Schreibtisch per ⌘N, \(on ? "an" : "aus")"
+        b.toolTip = "An: Auf einem Schreibtisch ohne \(appName)-Fenster öffnet EdgeDrawer per ⌘N ein neues – das Fenster bleibt auf seinem Schreibtisch.\nAus: Fenster im Dock „Allen Schreibtischen“ zuweisen – es folgt dann auf jeden Schreibtisch und ist beim Wechseln sichtbar, solange das Schubfach offen ist.\nNur für Apps, bei denen ⌘N ein Fenster öffnet (nicht Notizen: dort neue Notiz)."
+        b.onClick = { [unowned self] in
+            newWindowApps = on ? newWindowApps.filter { $0 != id } : newWindowApps + [id]
+            render()
+        }
+        b.wantsLayer = true
+        b.layer?.cornerRadius = 6
+        b.layer?.backgroundColor = (on ? NSColor.controlAccentColor : .black.withAlphaComponent(0.8)).cgColor
+        let t = NSTextField(labelWithString: "⌘N")
+        t.font = .systemFont(ofSize: 11, weight: .semibold)
+        t.textColor = on ? .white : .white.withAlphaComponent(0.5)
+        t.alignment = .center
+        t.frame = NSRect(x: 0, y: 2, width: 32, height: 15)
+        b.addSubview(t)
+        return b
     }
 
     /// Kurzbefehl unter Icon und Name (Icon-Mitte `c`); Klick → aufnehmen.
@@ -1017,10 +1081,20 @@ nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: 
     // Schubfach offen → neu aktives Fenster macht ebenfalls Platz
     if let d = drawers[space()] { sp.withIntervalSignpost("squeeze") { squeeze(a.processIdentifier, into: d) } }
 }
+var quietHide: pid_t? // dieses Hide kam von uns, nicht vom User → kein lastGone, sonst verschluckt autoFocus die nächste Kanten-App
+// Kanten-App ohne Schubfach (wins=0 auf diesem Space) verliert den Fokus → verstecken. Sonst bleibt sie sichtbar,
+// und ihr Fenster auf einem anderen Space blitzt beim Swipen auf. Kanten-App sichtbar ⇔ in einem Schubfach.
+nc.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main) { n in
+    guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, edgeOf(a.bundleIdentifier) != nil, !a.isHidden,
+          !drawers.values.contains(where: { $0.slots.contains { $0.pid == a.processIdentifier } }) else { return }
+    dlog("deactivate: \(a.bundleIdentifier ?? "?") ohne Schubfach → hide")
+    quietHide = a.processIdentifier
+    a.hide()
+}
 nc.addObserver(forName: NSWorkspace.didHideApplicationNotification, object: nil, queue: .main) { n in
     guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
     dlog("hide: \(a.bundleIdentifier ?? "?")")
-    if edgeOf(a.bundleIdentifier) != nil { (lastGone, lastGonePid) = (Date(), a.processIdentifier) }
+    if quietHide == a.processIdentifier { quietHide = nil } else if edgeOf(a.bundleIdentifier) != nil { (lastGone, lastGonePid) = (Date(), a.processIdentifier) }
     sp.withIntervalSignpost("zu", id: sp.makeSignpostID(), "\(a.bundleIdentifier ?? "?", privacy: .public)") { hidden(a) }
 }
 nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { n in
