@@ -136,6 +136,13 @@ func frame(_ w: AXUIElement) -> CGRect? {
 }
 
 func setFrame(_ w: AXUIElement, _ r: CGRect) {
+    // @xp:ax:enhanced-ui — AXEnhancedUserInterface an (Zen/Firefox) → Größe kommt verzögert oder gar nicht, Gestauchte bleiben schmal. Kurz aus, wie Rectangle.
+    var pid: pid_t = 0
+    AXUIElementGetPid(w, &pid)
+    let app = AXUIElementCreateApplication(pid), eui = "AXEnhancedUserInterface" as CFString
+    let on = attr(app, eui as String) as? Bool == true
+    if on { AXUIElementSetAttributeValue(app, eui, kCFBooleanFalse) }
+    defer { if on { AXUIElementSetAttributeValue(app, eui, kCFBooleanTrue) } }
     var s = r.size
     setPosition(w, r.origin) // pos → size → pos, sonst clampt macOS an Bildschirmrändern
     AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &s)!)
