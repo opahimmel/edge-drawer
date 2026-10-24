@@ -7,20 +7,19 @@ as a drawer along that edge and the active window makes room. Hide the app
 and everything snaps back. State is kept per Space. In Finder, `⌘N` opens a
 new window in the current folder.
 
-Click the menu bar icon to open the edge overlay: click an edge to add an app,
-the card in the middle shows setup status and settings. Right-click the icon
-to quit. Note: the UI is in German.
+Click the menu bar icon to open the edge overlay: click an edge to add an app.
+Right-click the icon for setup status, login start and quit. Note: the UI is in German.
 
 ## Requirements
 
 - macOS 26, single display
 - System Settings → Desktop & Dock → Mission Control: turn off "When
   switching to an application, switch to a Space with open windows for the
-  application" (the card in the overlay shows whether it is off)
+  application" (the right-click menu shows whether it is off)
 - Every edge app except Finder needs Dock → right-click its icon → Options →
   Assign to All Desktops, otherwise its window stays on the Desktop it was
-  opened on and the drawer is empty everywhere else (the card lists the apps
-  still missing it). While its drawer is open, that window is visible on every
+  opened on and the drawer is empty everywhere else (the right-click menu lists
+  the apps still missing it). While its drawer is open, that window is visible on every
   Desktop, also while swiping between them.
 - A toggle shortcut per app: set it on the app's tile in the overlay, or use
   e.g. a Raycast hotkey that activates / hides the app.
@@ -29,8 +28,8 @@ to quit. Note: the UI is in German.
 
 1. Download the release zip and drag `EdgeDrawer.app` to `/Applications`
    (the login item is tied to that path).
-2. Launch it; the overlay opens. Grant Accessibility via "Freigeben …" on
-   the card. The app restarts itself afterwards.
+2. Launch it; the menu opens. Grant Accessibility via "Bedienungshilfen
+   freigeben …". The app restarts itself afterwards.
 3. On the first `⌘N` in Finder, allow Automation access to Finder.
 
 ## Permissions

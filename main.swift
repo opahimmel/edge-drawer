@@ -174,8 +174,12 @@ func squeeze(_ pid: pid_t, into d: Drawer) {
     guard let v = attr(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return }
     let win = v as! AXUIElement // nach Typprüfung sicher
     // Schon gestaucht (z. B. beim Zu) → raus, bevor line() die Schubfach-Fenster per AX abfragt (~30 ms).
-    guard !d.squeezed.contains(where: { CFEqual($0.0, win) }), let l = line(d), let f = frame(win),
+    guard !d.squeezed.contains(where: { CFEqual($0.0, win) }) else { return }
+    // Fokussiertes Fenster kann auf einem anderen Space liegen (App aktiviert ohne Space-Wechsel) → nicht stauchen, dieses Schubfach setzt es sonst nie zurück.
+    guard windows(pid).contains(where: { CFEqual($0, win) }) else { return dlog("squeeze: pid=\(pid) Fenster nicht auf Space \(space()) → nicht gestaucht") }
+    guard let l = line(d), let f = frame(win),
           let n = squeezedFrame(f, from: d.edge, line: l, area: drawerRect(d.edge, primary: primary.frame, visible: primary.visibleFrame, size: d.size)) else { return }
+    dlog("squeeze: pid=\(pid) space=\(space()) \(f) → \(n)")
     d.squeezed.append((win, f, place(win, n)))
 }
 
@@ -542,7 +546,7 @@ final class Hit: NSView {
     override func mouseDown(with e: NSEvent) { onClick() }
 }
 
-/// Vollbild-Overlay: vier leuchtende Kanten mit App-Icon bzw. „+“; Klick → Suche, Enter belegt. In der Mitte die Einstellungs-Karte.
+/// Vollbild-Overlay: vier leuchtende Kanten mit App-Icon bzw. „+“; Klick → Suche, Enter belegt. Einstellungen im Rechtsklick-Menü.
 final class Picker: NSObject, NSTextFieldDelegate {
     var window: OverlayWindow?
     var apps: [AppEntry] = []
@@ -554,35 +558,44 @@ final class Picker: NSObject, NSTextFieldDelegate {
     let field = NSTextField()
     let rows = NSView()
     let band: CGFloat = 150, rowH: CGFloat = 34, maxRows = 8
-    // Einstellungs-Karte, einmal gebaut; der 1-s-Timer setzt nur den Status neu (render() ließe den Tastaturfokus springen)
-    let card = Hit(), stack = NSStackView()
-    let login = NSButton(checkboxWithTitle: "Beim Login starten", target: nil, action: nil)
-    // Zeilen: Bedienungshilfen, Space-Wechsel, Login-Erlaubnis (nur bei .requiresApproval sichtbar), Dock-Zuweisung
-    let marks = (0..<4).map { _ in NSTextField(labelWithString: "") }
-    let texts = (0..<4).map { _ in NSTextField(wrappingLabelWithString: "") }
-    let fixes = (0..<4).map { _ in NSButton(title: "", target: nil, action: nil) }
-    var statusRows: [NSView] = []
-    let intro = NSTextField(wrappingLabelWithString: "Belegte App aktiv → ihre Fenster kommen als Schubfach an die Kante, das aktive Fenster macht Platz. App verstecken stellt alles zurück. Kante anklicken = App hinzufügen.")
-    var showCard = false // sonst bleibt die Mitte leer
-
-    /// Menüleisten-Icon: Linksklick → Overlay, Rechts- bzw. ⌃-Klick → Mini-Menü mit Login-Start und „Beenden“ als Notbremse.
+    /// Menüleisten-Icon: Linksklick → Overlay, Rechts- bzw. ⌃-Klick → Menü.
     @objc func statusClick(_ b: NSStatusBarButton) {
         guard let ev = NSApp.currentEvent, ev.type == .rightMouseUp || ev.modifierFlags.contains(.control) else { return show() }
+        showMenu()
+    }
+
+    /// Rechtsklick-Menü: nur was fehlt (Klick öffnet die Systemeinstellung), Login-Start, Beenden. Beim ersten Start zusätzlich die Kurzanleitung.
+    func showMenu() {
         let m = NSMenu()
+        func add(_ title: String, _ sub: String?, _ tag: Int? = nil) {
+            let i = m.addItem(withTitle: title, action: tag == nil ? nil : #selector(fix(_:)), keyEquivalent: "") // ohne Action ausgegraut: nur Hinweis
+            i.target = self
+            i.tag = tag ?? 0
+            i.subtitle = sub
+        }
+        if !UserDefaults.standard.bool(forKey: "onboarded") {
+            add("So geht’s", "Belegte App aktiv → ihre Fenster kommen als Schubfach an die Kante,\ndas aktive Fenster macht Platz. App verstecken stellt alles zurück.\nIcon anklicken, dann Kante anklicken = App hinzufügen.")
+            UserDefaults.standard.set(true, forKey: "onboarded")
+        }
+        if !AXIsProcessTrusted() { add("⚠︎ Bedienungshilfen freigeben …", "Steht EdgeDrawer schon in der Liste und ist an?\nEintrag mit − entfernen und neu hinzufügen.", 0) }
+        if spaceSwitchOn() { add("⚠︎ Space-Wechsel beim Programmwechsel ausschalten …", "Mission Control: „Beim Programmwechsel Space auswählen,\nder geöffnete Fenster des Programms enthält“", 1) }
+        let up = unpinnedApps()
+        if !up.isEmpty { add("⚠︎ \(up.joined(separator: ", ")): nur auf einem Schreibtisch", "Anderswo bleibt das Schubfach leer.\nIm Dock Rechtsklick → Optionen → „Allen Schreibtischen“.") }
         let st = SMAppService.mainApp.status
+        if st == .requiresApproval { add("⚠︎ Login-Start in Anmeldeobjekten erlauben …", nil, 2) }
+        if m.numberOfItems > 0 { m.addItem(.separator()) }
         let l = m.addItem(withTitle: "Beim Login starten", action: #selector(toggleLogin), keyEquivalent: "")
         l.target = self
         l.state = st == .enabled || st == .requiresApproval ? .on : .off
         m.addItem(.separator())
-        m.addItem(withTitle: "Beenden", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        m.addItem(withTitle: "EdgeDrawer beenden", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        guard let b = item.button else { return }
         m.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
     }
 
     func show() {
         apps = installedApps()
         editing = nil
-        // Karte nur beim ersten Start oder wenn etwas fehlt
-        showCard = !UserDefaults.standard.bool(forKey: "onboarded") || !AXIsProcessTrusted() || spaceSwitchOn() || !unpinnedApps().isEmpty || SMAppService.mainApp.status == .requiresApproval
         if window == nil {
             let w = OverlayWindow(contentRect: primary.frame, styleMask: .borderless, backing: .buffered, defer: false)
             w.isOpaque = false
@@ -597,7 +610,6 @@ final class Picker: NSObject, NSTextFieldDelegate {
             w.autorecalculatesKeyViewLoop = true
             field.delegate = self
             window = w
-            buildCard()
         }
         window!.setFrame(primary.frame, display: false)
         render()
@@ -626,81 +638,9 @@ final class Picker: NSObject, NSTextFieldDelegate {
         b.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.25).cgColor // fängt Klicks ab, transparente Fläche ließe sie durch
         b.onClick = { [unowned self] in escape() }
         for e in Edge.allCases { b.addSubview(edgeView(e, in: b.bounds)) }
-        if let e = editing { b.addSubview(searchBox(e, in: b.bounds)) } else if showCard { b.addSubview(card) }
+        if let e = editing { b.addSubview(searchBox(e, in: b.bounds)) }
         w.contentView = b
-        if editing != nil { w.makeFirstResponder(field) } else { updateCard() }
-    }
-
-    func buildCard() {
-        card.grabsChildren = false // Klick auf die Karte schließt nicht
-        card.wantsLayer = true
-        card.layer?.cornerRadius = 14
-        let title = NSTextField(labelWithString: "EdgeDrawer")
-        title.font = .boldSystemFont(ofSize: 15)
-        intro.preferredMaxLayoutWidth = 428
-        login.target = self
-        login.action = #selector(toggleLogin)
-        let quit = NSButton(title: "EdgeDrawer beenden", target: NSApp, action: #selector(NSApplication.terminate(_:))) // links: nicht mit „Fertig“ verwechseln
-        let done = NSButton(title: "Fertig", target: self, action: #selector(dismiss))
-        done.keyEquivalent = "\r"
-        let bottom = NSStackView()
-        bottom.addView(quit, in: .leading)
-        bottom.addView(done, in: .trailing)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 14
-        stack.edgeInsets = NSEdgeInsets() // Rand setzt updateCard; fittingSize zählt edgeInsets nicht zuverlässig mit
-        statusRows = (0..<4).map { i in
-            marks[i].font = .boldSystemFont(ofSize: 14)
-            marks[i].widthAnchor.constraint(equalToConstant: 18).isActive = true
-            texts[i].preferredMaxLayoutWidth = 290
-            fixes[i].target = self
-            fixes[i].action = #selector(fix(_:))
-            fixes[i].tag = i
-            let row = NSStackView()
-            row.alignment = .firstBaseline
-            row.addView(marks[i], in: .leading)
-            row.addView(texts[i], in: .leading)
-            row.addView(fixes[i], in: .trailing)
-            row.widthAnchor.constraint(equalToConstant: 428).isActive = true
-            return row
-        }
-        [title, intro, statusRows[0], statusRows[1], statusRows[3], login, statusRows[2], bottom].forEach(stack.addArrangedSubview)
-        bottom.widthAnchor.constraint(equalToConstant: 428).isActive = true
-        card.addSubview(stack)
-    }
-
-    /// Status der Karte neu setzen und Karte mittig an den Inhalt anpassen; läuft auch aus dem 1-s-Timer.
-    func updateCard() {
-        guard let p = card.superview else { return }
-        card.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        let ax = AXIsProcessTrusted()
-        set(0, ax, ax ? "Bedienungshilfen freigegeben." : "Bedienungshilfen fehlen. Steht EdgeDrawer schon in der Liste und ist an? Eintrag mit − entfernen und neu hinzufügen.",
-            ax ? nil : "Freigeben …")
-        intro.isHidden = UserDefaults.standard.bool(forKey: "onboarded")
-        let sw = spaceSwitchOn()
-        set(1, !sw, sw ? "Schreibtisch & Dock → Mission Control: „Beim Programmwechsel Space auswählen, der geöffnete Fenster des Programms enthält“ ausschalten."
-                       : "Space-Wechsel beim Programmwechsel ist aus.", sw ? "Öffnen …" : nil)
-        let up = unpinnedApps()
-        set(3, up.isEmpty, "\(up.joined(separator: ", ")): Fenster liegt nur auf einem Schreibtisch, anderswo bleibt das Schubfach leer. Im Dock Rechtsklick → Optionen → „Allen Schreibtischen“.", nil)
-        let st = SMAppService.mainApp.status
-        login.state = st == .enabled || st == .requiresApproval ? .on : .off
-        set(2, false, "Login-Start noch in den Anmeldeobjekten erlauben.", "Öffnen …")
-        statusRows[2].isHidden = st != .requiresApproval
-        let s = stack.fittingSize
-        stack.frame = NSRect(origin: NSPoint(x: 16, y: 16), size: s)
-        let w = s.width + 32, h = s.height + 32
-        card.frame = NSRect(x: (p.bounds.width - w) / 2, y: (p.bounds.height - h) / 2, width: w, height: h)
-    }
-
-    func set(_ i: Int, _ ok: Bool, _ text: String, _ button: String?) {
-        marks[i].stringValue = ok ? "✓" : "⚠︎"
-        marks[i].textColor = ok ? .systemGreen : .systemOrange
-        marks[i].setAccessibilityLabel(ok ? "erledigt" : "fehlt")
-        texts[i].stringValue = text
-        fixes[i].title = button ?? ""
-        fixes[i].isHidden = button == nil
-        statusRows[i].isHidden = ok // nur zeigen, was fehlt
+        if editing != nil { w.makeFirstResponder(field) }
     }
 
     /// Key fehlt = macOS-Standard „an“. Nur lesen, nie schreiben.
@@ -716,8 +656,8 @@ final class Picker: NSObject, NSTextFieldDelegate {
     }
 
     /// Öffnet die passende Systemeinstellung; Overlay vorher zu, es liegt auf .screenSaver über allem.
-    @objc func fix(_ b: NSButton) {
-        dismiss()
+    @objc func fix(_ b: NSMenuItem) {
+        if window?.isVisible == true { dismiss() }
         switch b.tag {
         case 0:
             AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
@@ -731,7 +671,6 @@ final class Picker: NSObject, NSTextFieldDelegate {
     @objc func toggleLogin() {
         let s = SMAppService.mainApp
         do { if s.status == .enabled || s.status == .requiresApproval { try s.unregister() } else { try s.register() } } catch { dlog("login: \(error)") }
-        updateCard()
     }
 
     func edgeView(_ e: Edge, in r: NSRect) -> NSView {
@@ -1013,7 +952,6 @@ item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
 var trusted = AXIsProcessTrusted()
 // Läuft immer: Freigabe erteilt → Neustart (greift für laufende AX-Verbindungen nicht zuverlässig); entzogen → Schubfächer zu, Warnung.
 let trustTimer = Timer(timeInterval: 1, repeats: true) { _ in
-    if picker.window?.isVisible == true, picker.editing == nil { picker.updateCard() }
     let now = AXIsProcessTrusted()
     guard now != trusted else { return }
     trusted = now
@@ -1031,6 +969,14 @@ let trustTimer = Timer(timeInterval: 1, repeats: true) { _ in
     updateStatusIcon()
 }
 RunLoop.main.add(trustTimer, forMode: .common) // auch bei offenem Menü
+
+// Beenden (Menü, pkill, Update) → alle Schubfächer zu, sonst bleiben Gestauchte schmal: Originalgröße kennt nur dieser Prozess.
+func closeAll() { drawers.values.forEach { close($0) }; drawers = [:] }
+NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in closeAll() }
+signal(SIGTERM, SIG_IGN)
+let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+termSource.setEventHandler { closeAll(); exit(0) }
+termSource.resume()
 
 let nc = NSWorkspace.shared.notificationCenter
 nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
@@ -1092,6 +1038,6 @@ InstallEventHandler(GetEventDispatcherTarget(), { _, ev, _ in
 }, 1, &hotSpec, nil, nil)
 registerHotkeys()
 cmdN(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID && edgeOf(finderID) != nil)
-if !UserDefaults.standard.bool(forKey: "onboarded") || !AXIsProcessTrusted() { DispatchQueue.main.async { picker.show() } }
+if !UserDefaults.standard.bool(forKey: "onboarded") || !AXIsProcessTrusted() { DispatchQueue.main.async { picker.showMenu() } }
 
 app.run()
