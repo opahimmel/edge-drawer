@@ -4,7 +4,7 @@ A macOS menu bar app that turns screen edges into drawers for your apps.
 
 Assign an app to an edge. When that app becomes active, its windows slide in
 as a drawer along that edge and the active window makes room. Hide the app
-and everything snaps back. State is kept per Space. In Finder, `⌘N` opens a
+(`⌘H`, or its shortcut again) and everything snaps back. State is kept per Space. In Finder, `⌘N` opens a
 new window in the current folder.
 
 Click the menu bar icon to open the edge overlay: click an edge to add an app.
@@ -41,6 +41,14 @@ Right-click the icon for setup status, login start and quit. Note: the UI is in 
 - No network access, no telemetry.
 - Uses the private CGS call `CGSGetActiveSpace`, which may break with macOS
   updates.
+
+## Uninstall
+
+1. Right-click the menu bar icon → turn off "Beim Login starten", then quit.
+2. Delete `EdgeDrawer.app`.
+3. System Settings → Privacy & Security → Accessibility (and Automation):
+   remove EdgeDrawer.
+4. `defaults delete de.heydt.edgedrawer` removes edges, sizes and shortcuts.
 
 ## Build from source
 

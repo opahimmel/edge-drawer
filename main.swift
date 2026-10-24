@@ -581,6 +581,8 @@ final class Picker: NSObject, NSTextFieldDelegate {
         if spaceSwitchOn() { add("⚠︎ Space-Wechsel beim Programmwechsel ausschalten …", "Mission Control: „Beim Programmwechsel Space auswählen,\nder geöffnete Fenster des Programms enthält“", 1) }
         let up = unpinnedApps()
         if !up.isEmpty { add("⚠︎ \(up.joined(separator: ", ")): nur auf einem Schreibtisch", "Anderswo bleibt das Schubfach leer.\nIm Dock Rechtsklick → Optionen → „Allen Schreibtischen“.") }
+        // Aus Downloads gestartet → Gatekeeper startet eine Kopie unter Zufallspfad, Login-Start zeigt ins Leere.
+        if Bundle.main.bundlePath.contains("/AppTranslocation/") { add("⚠︎ Nicht im Programme-Ordner", "EdgeDrawer beenden, nach /Applications ziehen\nund von dort starten, sonst klappt der Login-Start nicht.") }
         let st = SMAppService.mainApp.status
         if st == .requiresApproval { add("⚠︎ Login-Start in Anmeldeobjekten erlauben …", nil, 2) }
         if m.numberOfItems > 0 { m.addItem(.separator()) }
