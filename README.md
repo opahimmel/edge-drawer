@@ -2,6 +2,8 @@
 
 A macOS menu bar app that turns screen edges into drawers for your apps.
 
+![Finder slides in from the left, the active window makes room](demo.gif)
+
 Assign an app to an edge. When that app becomes active, its windows slide in
 as a drawer along that edge and the active window makes room. Hide the app
 (`⌘H`, or its shortcut again) and everything snaps back. State is kept per Space. In Finder, `⌘N` opens a
