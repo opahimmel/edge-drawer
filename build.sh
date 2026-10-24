@@ -2,7 +2,7 @@
 # Baut EdgeDrawer.app, signiert mit Developer ID (sonst ad hoc).
 # ./build.sh          → bauen + signieren
 # ./build.sh release  → zusätzlich notarisieren, stapeln, dist/EdgeDrawer-$VERSION.zip
-# Einmalig für release: xcrun notarytool store-credentials edgedrawer --apple-id <id> --team-id <team>
+# Einmalig für release: xcrun notarytool store-credentials notarytool-profile --apple-id <id> --team-id <team>
 #   (mit App-spezifischem Passwort)
 set -e
 cd "$(dirname "$0")"
@@ -49,7 +49,7 @@ fi
 if [ "$1" = release ]; then
   [ "$ID" != - ] || { echo "release braucht eine Developer ID." >&2; exit 1; }
   ditto -c -k --keepParent "$APP" "$B/EdgeDrawer.zip"
-  xcrun notarytool submit "$B/EdgeDrawer.zip" --keychain-profile edgedrawer --wait
+  xcrun notarytool submit "$B/EdgeDrawer.zip" --keychain-profile notarytool-profile --wait
   xcrun stapler staple "$APP"
   mkdir -p dist
   rm -f "dist/EdgeDrawer-$VERSION.zip"
