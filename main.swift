@@ -582,6 +582,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
         l.state = st == .enabled || st == .requiresApproval ? .on : .off
         m.addItem(.separator())
         m.addItem(withTitle: "EdgeDrawer beenden", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            .subtitle = "Wieder starten: Spotlight (⌘ Leertaste) → EdgeDrawer" // LSUIElement: nach Beenden kein Icon mehr
         guard let b = item.button else { return }
         m.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
     }
