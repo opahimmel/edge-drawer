@@ -47,10 +47,12 @@ final class Drawer {
     var slots: [(pid: pid_t, wins: [AXUIElement])] = [] // gemerkt: AX listet versteckte Fenster nicht mehr
     var squeezed: [(win: AXUIElement, orig: CGRect, set: CGRect)] = []
     let size0: CGFloat // Größe beim Auf, für KORR breite
+    var across = false // Fenster quer zur Kante (links/rechts: nebeneinander, oben: untereinander), per Ziehen umgeschaltet
     init(_ e: Edge) { edge = e; size = storedSize(e); size0 = size }
     var wins: [AXUIElement] { slots.flatMap(\.wins) }
 }
 var drawers: [UInt64: Drawer] = [:] // Eintrag vorhanden = Schubfach auf diesem Space offen
+var acrossSpaces: Set<UInt64> = [] // ponytail: Anordnung pro Space nur im Speicher, nach Neustart wieder Standard
 var lastPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
 // @xp:drawer:auto-focus — kurz nach Verstecken/Schließen holt macOS die vorige App nach vorn – meist eine geparkte Kanten-App.
 var lastGone = Date.distantPast
@@ -85,6 +87,11 @@ func slotRects(_ r: CGRect, vertical: Bool, _ n: Int) -> [CGRect] {
         return vertical ? CGRect(x: r.minX, y: r.minY + r.height / c * k, width: r.width, height: r.height / c)
                         : CGRect(x: r.minX + r.width / c * k, y: r.minY, width: r.width / c, height: r.height)
     }
+}
+
+/// Schubfach-Fenster um (dx, dy) neben seinem Fach losgelassen → neue Anordnung quer zur Kante? nil = zu kurz gezogen, zurückschnappen.
+func dropAcross(_ e: Edge, dx: CGFloat, dy: CGFloat) -> Bool? {
+    max(abs(dx), abs(dy)) < 40 ? nil : (abs(dx) > abs(dy)) == e.vertical
 }
 
 /// Summe der Abweichungen von Ursprung und Größe in px.
@@ -197,7 +204,7 @@ func place(_ w: AXUIElement, _ r: CGRect) -> CGRect {
 func layout(_ d: Drawer, skip: AXUIElement? = nil) {
     let wins = d.wins
     let area = drawerRect(d.edge, primary: primary.frame, visible: primary.visibleFrame, size: d.size)
-    let rects = slotRects(area, vertical: d.edge.vertical, wins.count)
+    let rects = slotRects(area, vertical: d.edge.vertical != d.across, wins.count)
     for (w, r) in zip(wins, rects) where skip.map({ !CFEqual($0, w) }) ?? true {
         if let f = frame(w), off(f, r) < 2 { continue } // Resize-Echo stoppen
         setFrame(w, r)
@@ -213,10 +220,37 @@ func layout(_ d: Drawer, skip: AXUIElement? = nil) {
 /// Schubfach-Fenster gezogen → neue Größe der Kante, übrige Fenster und gestauchte folgen live.
 func resized(_ w: AXUIElement) {
     guard let d = drawers[space()], d.wins.contains(where: { CFEqual($0, w) }), let f = frame(w) else { return }
-    let t = d.edge.vertical ? f.width : f.height
+    let t = (d.edge.vertical ? f.width : f.height) * (d.across ? CGFloat(d.wins.count) : 1) // quer: Fächer teilen sich die Tiefe
     guard abs(t - d.size) >= 1 else { return }
     d.size = t
     layout(d, skip: w)
+}
+
+/// Schubfach-Fenster wird gezogen → nach dem Loslassen einsortieren. Eigene setFrame-Bewegungen kommen ohne gedrückte Maus.
+var dropPending = false
+func moved(_ w: AXUIElement) {
+    guard NSEvent.pressedMouseButtons & 1 != 0, !dropPending, drawers[space()]?.wins.contains(where: { CFEqual($0, w) }) == true else { return }
+    dropPending = true
+    awaitDrop(w)
+}
+
+func awaitDrop(_ w: AXUIElement) {
+    if NSEvent.pressedMouseButtons & 1 != 0 { return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { awaitDrop(w) } }
+    dropPending = false
+    guard let d = drawers[space()], let k = d.wins.firstIndex(where: { CFEqual($0, w) }), let i = d.slots.firstIndex(where: { $0.wins.contains { CFEqual($0, w) } }),
+          let f = frame(w) else { return }
+    let r = slotRects(drawerRect(d.edge, primary: primary.frame, visible: primary.visibleFrame, size: d.size), vertical: d.edge.vertical != d.across, d.wins.count)[k]
+    guard abs(f.width - r.width) < 2, abs(f.height - r.height) < 2 else { return } // Größe geändert = Resize, das macht resized()
+    if let a = dropAcross(d.edge, dx: f.midX - r.midX, dy: f.midY - r.midY) {
+        d.across = a
+        if a { acrossSpaces.insert(space()) } else { acrossSpaces.remove(space()) }
+        // Reihenfolge innerhalb der App nach Ablageort; ponytail: open() holt die Fenster neu, dann gilt wieder die AX-Reihenfolge
+        let col = d.edge.vertical == a
+        let pos = { (x: AXUIElement) -> CGFloat in let g = CFEqual(x, w) ? f : frame(x) ?? .zero; return col ? g.midX : g.midY }
+        d.slots[i].wins = d.slots[i].wins.enumerated().sorted { (pos($0.element), $0.offset) < (pos($1.element), $1.offset) }.map(\.element)
+        dlog("drop: across=\(a)")
+    }
+    layout(d)
 }
 
 /// Fenster geschlossen → übrige füllen neu; letztes Fenster der App zu → App verstecken.
@@ -243,6 +277,7 @@ func observe(_ pid: pid_t, _ wins: [AXUIElement], retry: Int = 0) {
             // Fenster entsteht erst nach der Aktivierung (App ohne Fenster reaktiviert) → jetzt einrasten
             case kAXWindowCreatedNotification:
                 if let a = NSWorkspace.shared.frontmostApplication, a.processIdentifier == pid, let e = edgeOf(a.bundleIdentifier) { open(a, at: e) }
+            case kAXMovedNotification: moved(el)
             default: resized(el)
             }
         }, &o) == .success, let o else { return }
@@ -260,6 +295,7 @@ func observe(_ pid: pid_t, _ wins: [AXUIElement], retry: Int = 0) {
     }
     for w in wins { // doppelt registrieren = harmloser Fehler
         AXObserverAddNotification(observers[pid]!, w, kAXResizedNotification as CFString, ref)
+        AXObserverAddNotification(observers[pid]!, w, kAXMovedNotification as CFString, ref)
         AXObserverAddNotification(observers[pid]!, w, kAXUIElementDestroyedNotification as CFString, ref)
     }
 }
@@ -281,6 +317,7 @@ func open(_ a: NSRunningApplication, at e: Edge) {
     }
     if drawers[s] == nil, let c = lastClose, c.edge == e, Date().timeIntervalSince(c.at) < 2 { dlog("KORR wiederauf edge=\(e.rawValue)") }
     let d = drawers[s] ?? Drawer(e)
+    if drawers[s] == nil { d.across = acrossSpaces.contains(s) }
     drawers[s] = d
     // @xp:drawer:all-spaces-window — Fenster auf „Allen Schreibtischen“ (Notizen) gehört nur in ein Schubfach: aus denen anderer Spaces raus,
     // sonst bleibt dort die Kante offen, das Fenster wird hier geparkt und das Gestauchte dort nie zurückgesetzt.
@@ -890,6 +927,8 @@ if CommandLine.arguments.contains("--test") {
     precondition(drawerRect(.right, primary: P, visible: V, size: 400) == CGRect(x: 1040, y: 33, width: 400, height: 797))
     precondition(drawerRect(.top, primary: P, visible: V, size: 300) == CGRect(x: 0, y: 33, width: 1440, height: 300))
     let full = CGRect(x: 0, y: 33, width: 1440, height: 797)
+    precondition(dropAcross(.left, dx: 300, dy: 20) == true && dropAcross(.left, dx: 20, dy: 300) == false)
+    precondition(dropAcross(.top, dx: 20, dy: 300) == true && dropAcross(.left, dx: 10, dy: 10) == nil)
     precondition(axVisible(primary: P, visible: V) == full)
     let L = drawerRect(.left, primary: P, visible: V, size: 400), R = drawerRect(.right, primary: P, visible: V, size: 400)
     let T = drawerRect(.top, primary: P, visible: V, size: 300)

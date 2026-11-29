@@ -9,6 +9,10 @@ as a drawer along that edge and the active window makes room. Hide the app
 (`⌘H`, or its shortcut again) and everything snaps back. State is kept per Space. In Finder, `⌘N` opens a
 new window in the current folder.
 
+With several drawer windows, drag one sideways and drop it: the windows switch
+between stacked along the edge and side by side across it (kept per Space until
+quit). Resize any of them to change the drawer depth.
+
 Click the menu bar icon to open the edge overlay: click an edge to add an app.
 Right-click the icon for setup status, login start and quit. Note: the UI is in German.
 
