@@ -581,6 +581,8 @@ final class Picker: NSObject, NSTextFieldDelegate {
     var editing: Edge?
     var recording: String? // Bundle-ID, deren Kurzbefehl gerade aufgenommen wird
     var monitor: Any?
+    var tap: CFMachPort?
+    var taken: String? // Kombi, die beim Aufnehmen nie ankam (andere App hat sie global)
     var hits: [Int] = [] // Indizes in apps, gerankt
     var cursor = 0
     let field = NSTextField()
@@ -814,10 +816,13 @@ final class Picker: NSObject, NSTextFieldDelegate {
         p.layer?.borderColor = NSColor.white.withAlphaComponent(0.35).cgColor
         p.layer?.backgroundColor = (recording == id ? NSColor.controlAccentColor : .black.withAlphaComponent(0.55)).cgColor
         let k = hotkeys[id]
-        let t = NSTextField(labelWithString: recording == id ? "Taste …" : k.map(hotkeyLabel) ?? "Kurzbefehl")
+        let busy = recording == id ? taken : nil
+        if let busy { p.label = "\(busy) ist schon von einer anderen App belegt, andere Taste drücken" }
+        if busy != nil { p.layer?.backgroundColor = NSColor.systemRed.cgColor }
+        let t = NSTextField(labelWithString: busy.map { "\($0) belegt" } ?? (recording == id ? "Taste …" : k.map(hotkeyLabel) ?? "Kurzbefehl"))
         t.font = k == nil || recording == id ? .systemFont(ofSize: 12) : .systemFont(ofSize: 14, weight: .medium)
-        t.textColor = hotFailed.contains(id) ? .systemRed : k == nil ? .white.withAlphaComponent(0.6) : .white
-        t.toolTip = hotFailed.contains(id) ? "Schon von einer anderen App belegt" : "Klicken zum Ändern, ⌫ löscht, Esc bricht ab"
+        t.textColor = busy != nil ? .white : hotFailed.contains(id) ? .systemRed : k == nil ? .white.withAlphaComponent(0.6) : .white
+        t.toolTip = busy != nil ? "Andere App hat diese Kombi, andere drücken oder Esc" : hotFailed.contains(id) ? "Schon von einer anderen App belegt" : "Klicken zum Ändern, ⌫ löscht, Esc bricht ab"
         t.alignment = .center
         t.frame = NSRect(x: 0, y: (h - 18) / 2, width: w, height: 18)
         p.addSubview(t)
@@ -829,6 +834,21 @@ final class Picker: NSObject, NSTextFieldDelegate {
         stopRecording()
         (editing, recording) = (nil, id)
         registerHotkeys(false)
+        // Kombis anderer Apps (Raycast & Co.) schluckt das System, bevor sie hier ankommen. Der HID-Tap sieht sie trotzdem:
+        // kam ein Tastendruck dort an, aber nicht im Monitor → belegt, statt still zu warten.
+        tap = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .listenOnly,
+                                eventsOfInterest: 1 << CGEventType.keyDown.rawValue, callback: { _, _, ev, _ in
+            let f = NSEvent.ModifierFlags(rawValue: UInt(ev.flags.rawValue))
+            let k = [Int(ev.getIntegerValueField(.keyboardEventKeycode)), carbonMods(f)]
+            if k[1] & (cmdKey | controlKey | optionKey) != 0, let id = picker.recording {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    guard picker.recording == id else { return } // Monitor hat sie bekommen
+                    picker.taken = hotkeyLabel(k); picker.render() // nie loggen: Tap sieht systemweit Tasten
+                }
+            }
+            return Unmanaged.passUnretained(ev)
+        }, userInfo: nil)
+        if let tap { CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes) }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [unowned self] e in
             let m = carbonMods(e.modifierFlags)
             switch (Int(e.keyCode), m) {
@@ -845,7 +865,8 @@ final class Picker: NSObject, NSTextFieldDelegate {
 
     func stopRecording() {
         if let monitor { NSEvent.removeMonitor(monitor) }
-        (monitor, recording) = (nil, nil)
+        if let tap { CFMachPortInvalidate(tap) }
+        (monitor, recording, tap, taken) = (nil, nil, nil, nil)
         registerHotkeys()
         render()
     }

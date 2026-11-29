@@ -43,6 +43,11 @@ Right-click the icon for setup status, login start and quit. Note: the UI is in 
 - Accessibility: to move and resize windows.
 - Global hotkeys (Carbon, no event tap): your per-app shortcuts, plus `⌘N`
   only while Finder is frontmost at an edge; every other key passes through.
+- Listen-only event tap, only while you record a shortcut: it detects key
+  combos already taken by another app (e.g. Raycast). Nothing is stored or
+  logged, and the tap is removed when recording ends. macOS may ask for Input
+  Monitoring; without it, recording still works, only the "taken" hint is
+  missing.
 - Apple Events to Finder: to open a window in the current folder.
 - No network access, no telemetry.
 - Uses the private CGS call `CGSGetActiveSpace`, which may break with macOS
