@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EdgeDrawer: screen edges as drawers for your Mac</title>
+<meta name="description" content="A macOS menu bar app: pull apps in from a screen edge as a drawer, the active window makes room. Free and open source.">
+<!-- ponytail: Systemschriften statt Webfonts, keine Requests an Dritte (DSGVO), passt zu „no telemetry“ -->
+<style>
+  :root {
+    --bg: #e7e7e4; --card: #fff; --ink: #111; --mute: #8a8a85; --line: #e4e4df;
+    --green: #dcefc9; --blue: #d3e7f1; --g: 14px; --r: 26px;
+    --sans: -apple-system, "SF Pro Display", "Helvetica Neue", Inter, system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; }
+  h1, h2, h3 { font-weight: 500; letter-spacing: -.025em; margin: 0; }
+  p { margin: 0; }
+  .lbl { font: 11px var(--mono); text-transform: uppercase; letter-spacing: .12em; color: var(--mute); }
+  .card { background: var(--card); border-radius: var(--r); padding: 26px; position: relative; overflow: hidden; }
+  .ic { position: absolute; top: 18px; right: 18px; width: 40px; height: 40px; border-radius: 50%; background: var(--ink); color: #fff; display: grid; place-items: center; text-decoration: none; font-size: 17px; transition: transform .2s; }
+  .ic:hover { transform: rotate(45deg); }
+  .btn { display: inline-flex; align-items: center; gap: 12px; background: var(--ink); color: #fff; text-decoration: none; padding: 8px 8px 8px 22px; border-radius: 99px; font-weight: 500; }
+  .btn i { width: 34px; height: 34px; border-radius: 50%; background: #fff; color: var(--ink); display: grid; place-items: center; font-style: normal; }
+  .pill { display: inline-block; font: 12px var(--mono); border: 1px solid var(--line); border-radius: 99px; padding: 5px 11px; background: #fff; }
+  kbd { font: 12px var(--mono); border: 1px solid #d5d5cf; border-bottom-width: 3px; border-radius: 6px; padding: 1px 6px; background: #fafaf8; }
+  code { font: 13px var(--mono); background: #0000000d; padding: 1px 5px; border-radius: 4px; }
+
+  /* Seite 1: Bühne klebt, Scrollen schiebt Schubfächer links → rechts → oben rein; Hauptkarte macht Platz */
+  .drawers { height: 400vh; }
+  .stage { position: sticky; top: 0; height: 100vh; overflow: hidden;
+    background: radial-gradient(#0000001a 1px, transparent 1.2px) 0 0 / 22px 22px, var(--bg); }
+  .stage > .card { position: absolute; transition: all .75s cubic-bezier(.2,.8,.2,1); }
+  .main { inset: var(--g); container-type: size; display: flex; flex-direction: column; justify-content: space-between; }
+  .dl, .dr { top: var(--g); bottom: var(--g); width: min(36%, 520px); }
+  .dl { left: var(--g); transform: translateX(calc(-100% - 3 * var(--g))); }
+  .dr { right: var(--g); transform: translateX(calc(100% + 3 * var(--g))); background: var(--blue); }
+  .dt { top: var(--g); left: var(--g); right: var(--g); height: 34%; transform: translateY(calc(-100% - 3 * var(--g))); background: var(--green); }
+  [data-s="1"] .dl, [data-s="2"] .dr, [data-s="3"] .dt { transform: none; }
+  [data-s="1"] .main { left: calc(min(36%, 520px) + 2 * var(--g)); }
+  [data-s="2"] .main { right: calc(min(36%, 520px) + 2 * var(--g)); }
+  [data-s="3"] .main { top: calc(34% + 2 * var(--g)); }
+
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .brand { font: 600 15px var(--mono); display: flex; gap: 9px; align-items: center; }
+  .brand::before { content: ""; width: 5px; height: 18px; background: var(--ink); border-radius: 2px; }
+  .main h1 { font-size: clamp(30px, min(9cqi, 15cqh), 120px); line-height: .98; max-width: 11ch; }
+  .main h1 b { font-weight: 700; }
+  .lede { font-size: clamp(16px, 2.2cqi, 21px); color: #444; max-width: 34ch; margin: 18px 0 26px; }
+  .hud { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .hud .pill b { font-weight: 600; }
+  .hint { font: 12px var(--mono); color: var(--mute); }
+  .hint::after { content: " ↓"; display: inline-block; animation: bob 1.6s infinite; }
+  @keyframes bob { 50% { transform: translateY(4px); } }
+  @container (max-height: 600px) { .lede { display: none; } }
+  @container (max-width: 560px) { .main h1 { font-size: clamp(30px, 11cqi, 64px); } }
+
+  .dl { display: flex; flex-direction: column; gap: 14px; }
+  .dl h2, .dr h2, .dt h2 { font-size: clamp(26px, 2.6vw, 38px); line-height: 1.05; margin: 6px 0 4px; }
+  .step { border-top: 1px solid var(--line); padding-top: 14px; display: grid; grid-template-columns: 34px 1fr; gap: 4px 10px; }
+  .step span { font: 12px var(--mono); color: var(--mute); padding-top: 3px; }
+  .step h3 { font-size: 19px; }
+  .step p { grid-column: 2; color: #555; font-size: 15px; }
+  .dr { display: flex; flex-direction: column; gap: 14px; }
+  .dr > p:last-child { color: #3c4a52; font-size: 15px; margin-top: auto; }
+  .vs { display: grid; grid-template-columns: 1fr 1.15fr; gap: 12px 14px; align-items: start; flex: 1; align-content: center; }
+  .vs span { font: 11px var(--mono); text-transform: uppercase; letter-spacing: .1em; color: #5b6a72; }
+  .vs p { background: #ffffff8c; border-radius: 18px; padding: 16px 18px; font-size: clamp(16px, 1.4vw, 20px); line-height: 1.2; color: #6b7880; text-decoration: line-through #0003; box-shadow: 0 2px 10px #0000000f; }
+  .vs p:nth-of-type(even) { background: #fff; color: var(--ink); text-decoration: none; font-weight: 500; }
+  /* ponytail: absichtlich schief, Tiles die nicht tilen */
+  .vs p:nth-of-type(1) { rotate: -2deg; margin-right: 18px; }
+  .vs p:nth-of-type(2) { rotate: 1.5deg; margin-top: 10px; padding-block: 26px; }
+  .vs p:nth-of-type(3) { rotate: 1deg; margin-left: 14px; margin-top: -8px; }
+  .vs p:nth-of-type(4) { rotate: -3deg; margin-left: -22px; margin-right: 10px; }
+  .vs p:nth-of-type(5) { rotate: -1deg; padding-block: 24px; }
+  .vs p:nth-of-type(6) { rotate: 2.5deg; margin-top: 18px; margin-left: 20px; }
+  .vs p:nth-of-type(7) { rotate: 2deg; margin-right: 26px; margin-top: -4px; }
+  .vs p:nth-of-type(8) { rotate: -1.5deg; margin-left: -10px; padding-block: 22px; }
+  .dt { display: grid; grid-template-columns: 1fr 1.4fr; gap: 30px; align-items: center; }
+  .big { font-size: clamp(56px, 7vw, 104px); font-weight: 400; letter-spacing: -.04em; line-height: 1; }
+  .big small { font-size: .35em; letter-spacing: 0; color: #4b5a40; }
+  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .chips div { background: #ffffffa6; border-radius: 16px; padding: 12px 14px; font-size: 14px; color: #3b4a33; }
+  .chips b { display: block; color: var(--ink); font-weight: 600; }
+
+  /* Seite 2: Bento mit allem, was nicht in die Schubfächer passte */
+  .more { max-width: 1240px; margin: 0 auto; padding: 90px var(--g) 30px; }
+  .more > header { display: flex; justify-content: space-between; align-items: end; gap: 20px; margin: 0 12px 26px; flex-wrap: wrap; }
+  .more > header h2 { font-size: clamp(34px, 4.5vw, 58px); line-height: 1; }
+  .bento { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--g); }
+  .bento h3 { font-size: 21px; margin: 10px 0 6px; padding-right: 44px; }
+  .bento p, .bento li { color: #555; font-size: 15px; }
+  .w2 { grid-column: span 2; } .h2 { grid-row: span 2; }
+  .vid video { width: 100%; display: block; border-radius: 16px; margin-top: 16px; background: #0001; }
+  .dark { background: var(--ink); color: #fff; }
+  .dark p, .dark li { color: #bdbdb7; }
+  .dark ol { margin: 14px 0 0; padding-left: 20px; }
+  .dark li { margin-bottom: 9px; }
+  .dark code { background: #ffffff1f; color: #fff; }
+  .dark .btn { background: #fff; color: var(--ink); margin-top: 8px; }
+  .dark .btn i { background: var(--ink); color: #fff; }
+  .blue { background: var(--blue); } .green { background: var(--green); }
+  .stat { font-size: 48px; letter-spacing: -.04em; line-height: 1; margin-top: 14px; }
+  .limits { grid-column: 1 / -1; }
+  .limits > div { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; margin-top: 10px; }
+  .limits > div > div { border-top: 1px solid var(--line); padding-top: 14px; }
+  .limits > div p + p { margin-top: 10px; }
+  footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 34px 12px 10px; font: 12px var(--mono); color: var(--mute); }
+
+  /* Mini-Bildschirm aus dem ersten Entwurf, 4 Szenen à 4 s: links, rechts, oben, zwei Fenster gestapelt → per Ziehen nebeneinander */
+  .screen { margin-top: auto; aspect-ratio: 16/10; background: var(--ink); border-radius: 16px; padding: 8px; flex-shrink: 0; }
+  .desk { position: relative; height: 100%; border-radius: 9px; overflow: hidden; background: linear-gradient(160deg, var(--blue), var(--green)); }
+  .menubar { height: 7%; background: #ffffffb0; }
+  .win { position: absolute; top: 11%; bottom: 4%; border-radius: 5px; background: #fff; box-shadow: 0 6px 18px #0002; }
+  .win::before { content: ""; display: block; height: 12px; border-bottom: 1px solid #eee; background: radial-gradient(circle at 9px 6px, #e56b5d 2.5px, transparent 3px), radial-gradient(circle at 19px 6px, #e8b545 2.5px, transparent 3px), radial-gradient(circle at 29px 6px, #63b65c 2.5px, transparent 3px); }
+  .m, .d1, .d2, .cur { animation-duration: 16s; animation-iteration-count: infinite; }
+  .m { left:36%;top:11%;width:60%;height:85%;opacity:1; animation-name: main; }
+  .m span { display: block; height: 5px; margin: 10px 12px 0; background: #ececea; border-radius: 3px; }
+  .m span:nth-child(2) { width: 60%; }
+  .d1, .d2 { border: 2px solid var(--ink); }
+  .d1 { left:0%;top:7%;width:34%;height:93%;opacity:1; animation-name: d1; } .d2 { left:-36%;top:54%;width:34%;height:46%;opacity:1; animation-name: d2; background: #f6f6f3; }
+  .d1 b, .d2 b { display: block; margin: 8px 10px 0; height: 7px; width: 70%; background: #ececea; border-radius: 2px; }
+  @keyframes main { 0%,4% { left:4%;top:11%;width:92%;height:85%;opacity:1 } 8%,18% { left:36%;top:11%;width:60%;height:85%;opacity:1 } 22%,29% { left:4%;top:11%;width:92%;height:85%;opacity:1 } 33%,43% { left:4%;top:11%;width:60%;height:85%;opacity:1 } 47%,54% { left:4%;top:11%;width:92%;height:85%;opacity:1 } 58%,68% { left:4%;top:47%;width:92%;height:49%;opacity:1 } 72%,79% { left:4%;top:11%;width:92%;height:85%;opacity:1 } 83%,95% { left:36%;top:11%;width:60%;height:85%;opacity:1 } 99%,100% { left:4%;top:11%;width:92%;height:85%;opacity:1 } }
+  @keyframes d1 { 0%,4% { left:-36%;top:7%;width:34%;height:93%;opacity:1 } 8%,18% { left:0%;top:7%;width:34%;height:93%;opacity:1 } 22% { left:-36%;top:7%;width:34%;height:93%;opacity:1 } 22.05% { left:-36%;top:7%;width:34%;height:93%;opacity:0 } 22.1% { left:102%;top:7%;width:34%;height:93%;opacity:0 } 22.15%,29% { left:102%;top:7%;width:34%;height:93%;opacity:1 } 33%,43% { left:66%;top:7%;width:34%;height:93%;opacity:1 } 47% { left:102%;top:7%;width:34%;height:93%;opacity:1 } 47.05% { left:102%;top:7%;width:34%;height:93%;opacity:0 } 47.1% { left:0%;top:-45%;width:100%;height:38%;opacity:0 } 47.15%,54% { left:0%;top:-45%;width:100%;height:38%;opacity:1 } 58%,68% { left:0%;top:7%;width:100%;height:38%;opacity:1 } 72% { left:0%;top:-45%;width:100%;height:38%;opacity:1 } 72.05% { left:0%;top:-45%;width:100%;height:38%;opacity:0 } 72.1% { left:-36%;top:7%;width:34%;height:46%;opacity:0 } 72.15%,79% { left:-36%;top:7%;width:34%;height:46%;opacity:1 } 83%,86% { left:0%;top:7%;width:34%;height:46%;opacity:1 } 90%,95% { left:0%;top:7%;width:17%;height:93%;opacity:1 } 99% { left:-36%;top:7%;width:17%;height:93%;opacity:1 } 99.5%,100% { left:-36%;top:7%;width:34%;height:93%;opacity:1 } }
+  @keyframes d2 { 0%,79% { left:-36%;top:54%;width:34%;height:46%;opacity:1 } 83%,86% { left:0%;top:54%;width:34%;height:46%;opacity:1 } 88.5% { left:14%;top:38%;width:34%;height:46%;opacity:1 } 90%,95% { left:17%;top:7%;width:17%;height:93%;opacity:1 } 99% { left:-36%;top:7%;width:17%;height:93%;opacity:1 } 99.5%,100% { left:-36%;top:54%;width:34%;height:46%;opacity:1 } }
+  .cur { position: absolute; width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 14px solid var(--ink); transform: rotate(-25deg); opacity: 0; left: 17%; top: 77%; animation-name: cur; filter: drop-shadow(0 0 1px #fff); }
+  @keyframes cur { 0%,84% { left:17%;top:77%;opacity:0 } 85%,86% { left:17%;top:77%;opacity:1 } 88.5% { left:31%;top:61%;opacity:1 } 90% { left:31%;top:61%;opacity:0 } 100% { left:17%;top:77%;opacity:0 } }
+  .caps { position: relative; height: 18px; margin-top: -4px; text-align: center; font: 11px var(--mono); color: var(--mute); }
+  .caps span { position: absolute; inset: 0; opacity: 0; animation: cap 16s infinite; }
+  .caps span:nth-child(2) { animation-delay: 4s; } .caps span:nth-child(3) { animation-delay: 8s; } .caps span:nth-child(4) { animation-delay: 12s; }
+  @keyframes cap { 0%, 3% { opacity: 0; } 6%, 21% { opacity: 1; } 24%, 100% { opacity: 0; } }
+
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } .caps span:first-child { opacity: 1; } }
+  @media (max-width: 860px) {
+    .drawers { height: auto; }
+    .stage { position: static; height: auto; display: grid; gap: var(--g); padding: var(--g); }
+    .stage > .card { position: static; transform: none !important; width: auto; height: auto; }
+    .main { min-height: 80vh; container-type: inline-size; }
+    .dt, .chips, .limits > div { grid-template-columns: 1fr; }
+    .hint { display: none; }
+    .bento { grid-template-columns: 1fr; } .w2, .h2 { grid-column: auto; grid-row: auto; }
+  }
+</style>
+</head>
+<body>
+
+<div class="drawers" id="drawers">
+  <div class="stage" id="stage" data-s="0">
+
+    <div class="card main">
+      <div class="top">
+        <span class="brand">EdgeDrawer</span>
+        <a class="ic" style="position:static" href="https://github.com/opahimmel/edge-drawer" aria-label="Source on GitHub">↗</a>
+      </div>
+      <div>
+        <p class="lbl">macOS menu bar app</p>
+        <h1>Your screen edges are <b>drawers.</b></h1>
+        <p class="lede">Press a shortcut and an app slides in from the edge. The window you're working in makes room. Press it again and everything snaps back. Scroll to try it on this page.</p>
+        <a class="btn" href="https://github.com/opahimmel/edge-drawer/releases/latest">Download for macOS <i>↓</i></a>
+      </div>
+      <div class="hud">
+        <span class="pill">edge: <b id="edge">none</b></span>
+        <span class="pill">free · open source · macOS 26</span>
+        <span class="hint">scroll</span>
+      </div>
+    </div>
+
+    <aside class="card dl" aria-label="How it works">
+      <p class="lbl">01 · left edge</p>
+      <h2>Layers, not tiles.</h2>
+      <p style="color:#555">Only the active window moves aside. Whatever lies beneath may stay covered.</p>
+      <div class="step"><span>01</span><h3>Assign an edge</h3><p>Click the menu bar icon, then an edge: left, right or top. Pick the app.</p></div>
+      <div class="step"><span>02</span><h3>Pull it in</h3><p>Hit its shortcut. Its windows line up along the edge, the active window shrinks to fit.</p></div>
+      <div class="step"><span>03</span><h3>Push it back</h3><p><kbd>⌘H</kbd> or the shortcut again, and everything returns. Each Space keeps its own state.</p></div>
+      <div class="screen" aria-hidden="true"><div class="desk">
+        <div class="menubar"></div>
+        <div class="win m"><span></span><span></span></div>
+        <div class="win d1"><b></b><b></b><b></b></div>
+        <div class="win d2"><b></b><b></b></div>
+        <div class="cur"></div>
+      </div></div>
+      <p class="caps" aria-hidden="true"><span>left edge</span><span>right edge</span><span>top edge</span><span>drag sideways: side by side</span></p>
+    </aside>
+
+    <aside class="card dr" aria-label="Demo">
+      <p class="lbl">02 · right edge</p>
+      <h2>Not a tiling manager.</h2>
+      <div class="vs">
+        <span>Tiling</span><span>EdgeDrawer</span>
+        <p>Rearranges every window</p><p>Moves one: the active window</p>
+        <p>Layouts, rules, workspaces</p><p>An edge and a shortcut</p>
+        <p>One global arrangement</p><p>Each Space keeps its own state</p>
+        <p>Always on</p><p>Gone until you call it</p>
+      </div>
+      <p>Everything else stays where you left it, even if the drawer covers it.</p>
+    </aside>
+
+    <aside class="card dt" aria-label="Privacy">
+      <div>
+        <p class="lbl">03 · top edge</p>
+        <h2>Your data stays on your Mac.</h2>
+        <p class="big">1 <small>request a day, to GitHub, for updates</small></p>
+      </div>
+      <div class="chips">
+        <div><b>Accessibility</b>To move and resize windows. That's the whole job.</div>
+        <div><b>No keylogger</b>Carbon hotkeys. A listen-only tap runs only while you record a shortcut.</div>
+        <div><b>No account</b>No telemetry, no sign-in. The update check only reads the latest version and can be turned off.</div>
+        <div><b>One Swift file</b>Signed and notarized, MIT licensed.</div>
+      </div>
+    </aside>
+
+  </div>
+</div>
+
+<main class="more">
+  <header>
+    <h2>Everything else.</h2>
+    <a class="btn" href="https://github.com/opahimmel/edge-drawer/releases/latest">Download <i>↓</i></a>
+  </header>
+  <div class="bento">
+    <div class="card w2 h2 vid">
+      <p class="lbl">Menu overlay</p>
+      <h3>Pick an edge, choose an app, record its shortcut.</h3>
+      <video src="media/menu.mp4" autoplay muted loop playsinline preload="metadata" aria-label="Menu overlay: an app is added to the top edge and a shortcut is recorded"></video>
+    </div>
+    <div class="card"><p class="lbl">Resize</p><h3>Drag the border</h3><p>The other drawer windows and the squeezed window follow live. Size is remembered per edge.</p></div>
+    <div class="card blue"><p class="lbl">Layout</p><h3>Stacked or side by side</h3><p>Drag a drawer window sideways and drop it to switch between stacked along the edge and side by side across it.</p></div>
+    <div class="card green"><p class="lbl">Finder</p><h3>Smarter Finder</h3><p>In a Finder drawer, <kbd>⌘N</kbd> opens a new window in the current folder.</p></div>
+    <div class="card"><p class="lbl">Shortcuts</p><h3>Per app</h3><p>Set a toggle shortcut on the app's tile, or use a Raycast hotkey that activates and hides the app.</p></div>
+
+    <div class="card dark w2 h2">
+      <p class="lbl">Setup · ~2 min</p>
+      <h3 style="font-size:30px">Four steps.</h3>
+      <ol>
+        <li>Unzip and drag <code>EdgeDrawer.app</code> to <code>/Applications</code>. The login item is tied to that path.</li>
+        <li>Launch it and grant Accessibility via “Bedienungshilfen freigeben …”. It restarts itself.</li>
+        <li>System Settings → Desktop &amp; Dock → Mission Control: turn off “When switching to an application, switch to a Space with open windows”.</li>
+        <li>For every edge app except Finder: Dock → right-click → Options → Assign to All Desktops. The right-click menu shows what's missing.</li>
+      </ol>
+      <p style="margin-top:6px">The app's menus are in German.</p>
+      <a class="btn" href="https://github.com/opahimmel/edge-drawer/releases/latest">Latest release <i>↓</i></a>
+    </div>
+    <div class="card w2"><p class="lbl">Apple Events</p><h3>Finder only</h3><p>Used just to open a new window in the current folder.</p></div>
+    <div class="card w2"><p class="lbl">Displays</p><p class="stat">1</p><p style="margin-top:8px">Main display only, for now.</p></div>
+    <div class="card limits"><p class="lbl">Honest limits · read before you install</p>
+      <h3 style="font-size:30px">A personal tool, shared as is.</h3>
+      <div>
+        <div><h3>Private API inside</h3><p>To keep a separate drawer state per Space, EdgeDrawer has to know which Space is active. macOS offers no public way to ask, so it uses <code>CGSGetActiveSpace</code>, an undocumented call many window tools depend on. Apple can change or remove it in any update, without notice. Then drawers may stop opening or mix up Spaces.</p><p>Your windows are safe: EdgeDrawer only moves and hides them, it never closes them. Quit it and everything stays put.</p></div>
+        <div><h3>Tested on one setup</h3><p>Used daily on one Mac: macOS 26, one display, Raycast hotkeys. Other setups (Stage Manager, many Spaces, apps that manage their own windows, other macOS versions) have seen little or no testing. Expect rough edges there.</p><p>No support promise, but issues are welcome, ideally with the debug log.</p></div>
+      </div>
+      <a class="ic" href="https://github.com/opahimmel/edge-drawer/issues" aria-label="Report an issue">↗</a></div>
+  </div>
+  <footer>
+    <span>EdgeDrawer · MIT License · macOS 26</span>
+    <span><a href="https://github.com/opahimmel/edge-drawer">Source</a> · <a href="https://github.com/opahimmel/edge-drawer/issues">Report an issue</a></span>
+  </footer>
+</main>
+
+<script>
+  // Scrollposition in der 400vh-Strecke → Schritt 0–3 (keins, links, rechts, oben)
+  const d = document.getElementById('drawers'), s = document.getElementById('stage'), e = document.getElementById('edge');
+  const names = ['none', 'left', 'right', 'top'];
+  addEventListener('scroll', () => {
+    const r = d.getBoundingClientRect(), p = -r.top / (r.height - innerHeight);
+    const n = String(Math.max(0, Math.min(3, Math.floor(p * 4))));
+    if (s.dataset.s !== n) { s.dataset.s = n; e.textContent = names[n]; }
+  }, { passive: true });
+</script>
+</body>
+</html>
