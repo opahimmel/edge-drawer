@@ -16,6 +16,25 @@ quit). Resize any of them to change the drawer depth.
 Click the menu bar icon to open the edge overlay: click an edge to add an app.
 Right-click the icon for setup status, login start and quit. Note: the UI is in German.
 
+## Before you install
+
+EdgeDrawer is a personal tool, shared as is (MIT). Two things you should know:
+
+**It relies on a private macOS API.** To keep a separate drawer state per
+Space (Desktop), EdgeDrawer has to know which Space is active. macOS offers no
+public way to ask, so it uses `CGSGetActiveSpace`, an undocumented system call
+that many window tools depend on. Apple can change or remove it in any macOS
+update, without notice. If that happens, drawers may stop opening or mix up
+Spaces. Your files and windows are safe: EdgeDrawer only moves and hides
+windows, it never closes them. Quit it and everything stays where it is, then
+check the issues for a fix.
+
+**It is tested on one setup.** It is used daily on one Mac: macOS 26, a single
+display, Raycast hotkeys. Other setups (Stage Manager, many Spaces, apps that
+manage their own windows, other macOS versions) have seen little or no testing.
+Expect rough edges there. There is no support promise, but issues are welcome,
+ideally with the debug log (see below).
+
 ## Requirements
 
 - macOS 26, single display
@@ -38,6 +57,12 @@ Right-click the icon for setup status, login start and quit. Note: the UI is in 
    freigeben …". The app restarts itself afterwards.
 3. On the first `⌘N` in Finder, allow Automation access to Finder.
 
+**Updates:** at launch and once a day EdgeDrawer asks GitHub for the latest
+release. If there is a newer one, a dot appears next to the menu bar icon and
+the right-click menu links to it. Nothing is downloaded or sent besides that
+request. Turn it off with
+`defaults write de.heydt.edgedrawer noUpdateCheck -bool true`.
+
 ## Permissions
 
 - Accessibility: to move and resize windows.
@@ -49,9 +74,8 @@ Right-click the icon for setup status, login start and quit. Note: the UI is in 
   Monitoring; without it, recording still works, only the "taken" hint is
   missing.
 - Apple Events to Finder: to open a window in the current folder.
-- No network access, no telemetry.
-- Uses the private CGS call `CGSGetActiveSpace`, which may break with macOS
-  updates.
+- Network: only the daily update check to GitHub (see Install), no telemetry.
+- Uses the private call `CGSGetActiveSpace` (see "Before you install").
 
 ## Uninstall
 

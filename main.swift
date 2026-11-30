@@ -607,6 +607,11 @@ final class Picker: NSObject, NSTextFieldDelegate {
             add("So geht’s", "Belegte App aktiv → ihre Fenster kommen als Schubfach an die Kante,\ndas aktive Fenster macht Platz. App verstecken stellt alles zurück.\nIcon anklicken, dann Kante anklicken = App hinzufügen.")
             UserDefaults.standard.set(true, forKey: "onboarded")
         }
+        if let v = newVersion {
+            let i = m.addItem(withTitle: "Update auf \(v) laden …", action: #selector(openRelease), keyEquivalent: "")
+            i.target = self
+            i.subtitle = "Installiert: \(appVersion). Neue Version nach /Applications ziehen."
+        }
         if !AXIsProcessTrusted() { add("⚠︎ Bedienungshilfen freigeben …", "Steht EdgeDrawer schon in der Liste und ist an?\nEintrag mit − entfernen und neu hinzufügen.", 0) }
         if spaceSwitchOn() { add("⚠︎ Space-Wechsel beim Programmwechsel ausschalten …", "Mission Control: „Beim Programmwechsel Space auswählen,\nder geöffnete Fenster des Programms enthält“", 1) }
         let up = unpinnedApps()
@@ -687,6 +692,8 @@ final class Picker: NSObject, NSTextFieldDelegate {
         return assignments.values.joined().filter { $0 != finderID && b[$0.lowercased()] != "AllSpaces" } // Dock speichert die ID kleingeschrieben
             .map { id in NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { FileManager.default.displayName(atPath: $0.path) } ?? id }
     }
+
+    @objc func openRelease() { NSWorkspace.shared.open(URL(string: "https://github.com/opahimmel/edge-drawer/releases/latest")!) }
 
     /// Öffnet die passende Systemeinstellung; Overlay vorher zu, es liegt auf .screenSaver über allem.
     @objc func fix(_ b: NSMenuItem) {
@@ -939,6 +946,26 @@ final class Picker: NSObject, NSTextFieldDelegate {
     }
 }
 
+// MARK: Update-Hinweis
+
+let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+var newVersion: String?
+/// Tag wie "v1.2.0" gegen installierte Version, numerisch (1.10 > 1.9). Kein Zahlen-Tag → nie neuer.
+func isNewer(_ tag: String, than cur: String) -> Bool {
+    let t = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+    return t.first?.isNumber == true && t.compare(cur, options: .numeric) == .orderedDescending
+}
+/// Fragt GitHub nach dem neuesten Release; nur Hinweis, installiert nichts.
+/// ponytail: nur Benachrichtigung; Selbst-Installation (Download, Signatur prüfen, tauschen) erst wenn Nutzer danach fragen.
+func checkUpdate() {
+    if UserDefaults.standard.bool(forKey: "noUpdateCheck") { return } // abschalten: defaults write de.heydt.edgedrawer noUpdateCheck -bool true
+    URLSession.shared.dataTask(with: URL(string: "https://api.github.com/repos/opahimmel/edge-drawer/releases/latest")!) { d, _, _ in
+        guard let d, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let tag = j["tag_name"] as? String,
+              isNewer(tag, than: appVersion) else { return }
+        DispatchQueue.main.async { newVersion = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag; updateStatusIcon() }
+    }.resume()
+}
+
 // MARK: Start
 
 if CommandLine.arguments.contains("--test") {
@@ -972,6 +999,7 @@ if CommandLine.arguments.contains("--test") {
     precondition(rank("fi", ["Wifi", "Finder", "Figma", "Mail"]) == [2, 1, 0])
     precondition(rank("code", ["Xcode", "Visual Studio Code"]) == [1, 0])
     precondition(rank("", ["b", "a"]) == [1, 0])
+    precondition(isNewer("v1.10.0", than: "1.9.2") && !isNewer("v1.1.0", than: "1.1.0") && !isNewer("garbage", than: "1.1.0"))
     precondition(hotkeyLabel([49, cmdKey | controlKey]) == "⌃⌘ Space")
     print("ok")
     exit(0)
@@ -992,9 +1020,15 @@ func updateStatusIcon() {
     item.button?.image = img
     item.button?.toolTip = label
     item.button?.setAccessibilityLabel(label)
+    item.button?.title = ok && newVersion != nil ? "•" : "" // Punkt neben dem Icon: Update da, Rechtsklick zeigt es
+    item.button?.imagePosition = .imageLeading
+    if ok, let v = newVersion { item.button?.toolTip = "EdgeDrawer – Update \(v) verfügbar (Rechtsklick)" }
 }
 updateStatusIcon()
 let picker = Picker()
+checkUpdate()
+let updateTimer = Timer(timeInterval: 86400, repeats: true) { _ in checkUpdate() }
+RunLoop.main.add(updateTimer, forMode: .common)
 item.button?.target = picker
 item.button?.action = #selector(Picker.statusClick(_:))
 item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
