@@ -604,7 +604,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
             let i = m.addItem(withTitle: title, action: tag == nil ? nil : #selector(fix(_:)), keyEquivalent: "") // ohne Action ausgegraut: nur Hinweis
             i.target = self
             i.tag = tag ?? 0
-            i.subtitle = sub
+            i.sub(sub)
         }
         if !UserDefaults.standard.bool(forKey: "onboarded") {
             add(tr("So geht’s", "How it works"), tr("Belegte App aktiv → ihre Fenster kommen als Schubfach an die Kante,\ndas aktive Fenster macht Platz. App verstecken stellt alles zurück.\nIcon anklicken, dann Kante anklicken = App hinzufügen.", "Assigned app active → its windows slide in as a drawer at the edge,\nthe active window makes room. Hiding the app restores everything.\nClick the icon, then click an edge = add app."))
@@ -613,7 +613,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
         if let v = newVersion {
             let i = m.addItem(withTitle: tr("Update auf \(v) laden …", "Download update \(v) …"), action: #selector(openRelease), keyEquivalent: "")
             i.target = self
-            i.subtitle = tr("Installiert: \(appVersion). Neue Version nach /Applications ziehen.", "Installed: \(appVersion). Drag the new version to /Applications.")
+            i.sub(tr("Installiert: \(appVersion). Neue Version nach /Applications ziehen.", "Installed: \(appVersion). Drag the new version to /Applications."))
         }
         if !AXIsProcessTrusted() { add(tr("⚠︎ Bedienungshilfen freigeben …", "⚠︎ Grant Accessibility access …"), tr("Steht EdgeDrawer schon in der Liste und ist an?\nEintrag mit − entfernen und neu hinzufügen.", "EdgeDrawer already listed and on?\nRemove the entry with − and add it again."), 0) }
         if spaceSwitchOn() { add(tr("⚠︎ Space-Wechsel beim Programmwechsel ausschalten …", "⚠︎ Turn off Space switching on app switch …"), tr("Mission Control: „Beim Programmwechsel Space auswählen,\nder geöffnete Fenster des Programms enthält“", "Mission Control: “When switching to an application, switch\nto a Space with open windows for the application”"), 1) }
@@ -637,7 +637,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
         m.addItem(withTitle: tr("Sprache", "Language"), action: nil, keyEquivalent: "").submenu = langMenu
         m.addItem(.separator())
         m.addItem(withTitle: tr("EdgeDrawer beenden", "Quit EdgeDrawer"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-            .subtitle = tr("Wieder starten: Spotlight (⌘ Leertaste) → EdgeDrawer", "Relaunch: Spotlight (⌘ Space) → EdgeDrawer") // LSUIElement: nach Beenden kein Icon mehr
+            .sub(tr("Wieder starten: Spotlight (⌘ Leertaste) → EdgeDrawer", "Relaunch: Spotlight (⌘ Space) → EdgeDrawer")) // LSUIElement: nach Beenden kein Icon mehr
         guard let b = item.button else { return }
         m.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
     }
@@ -1139,3 +1139,8 @@ cmdN(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID && ed
 if !UserDefaults.standard.bool(forKey: "onboarded") || !AXIsProcessTrusted() { DispatchQueue.main.async { picker.showMenu() } }
 
 app.run()
+
+extension NSMenuItem {
+    /// subtitle gibt es erst ab macOS 14.4; davor als Tooltip.
+    func sub(_ s: String?) { if #available(macOS 14.4, *) { subtitle = s } else { toolTip = s } }
+}

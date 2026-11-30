@@ -32,13 +32,13 @@ check the issues for a fix.
 
 **It is tested on one setup.** It is used daily on one Mac: macOS 26, a single
 display, Raycast hotkeys. Other setups (Stage Manager, many Spaces, apps that
-manage their own windows, other macOS versions) have seen little or no testing.
+manage their own windows, macOS 14 and 15, Intel Macs) have seen little or no testing.
 Expect rough edges there. There is no support promise, but issues are welcome,
 ideally with the debug log (see below).
 
 ## Requirements
 
-- macOS 26, single display
+- macOS 14 or later, Apple silicon or Intel (tested only on macOS 26 with Apple silicon, reports from other systems welcome), single display
 - System Settings → Desktop & Dock → Mission Control: turn off "When
   switching to an application, switch to a Space with open windows for the
   application" (the right-click menu shows whether it is off)

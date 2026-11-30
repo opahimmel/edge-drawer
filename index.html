@@ -162,7 +162,7 @@
       </div>
       <div class="hud">
         <span class="pill">edge: <b id="edge">none</b></span>
-        <span class="pill">free · open source · macOS 26</span>
+        <span class="pill">free · open source · macOS 14+</span>
         <span class="hint">scroll</span>
       </div>
     </div>
@@ -248,12 +248,12 @@
       <h3 style="font-size:30px">A personal tool, shared as is.</h3>
       <div>
         <div><h3>Private API inside</h3><p>To keep a separate drawer state per Space, EdgeDrawer has to know which Space is active. macOS offers no public way to ask, so it uses <code>CGSGetActiveSpace</code>, an undocumented call many window tools depend on. Apple can change or remove it in any update, without notice. Then drawers may stop opening or mix up Spaces.</p><p>Your windows are safe: EdgeDrawer only moves and hides them, it never closes them. Quit it and everything stays put.</p></div>
-        <div><h3>Tested on one setup</h3><p>Used daily on one Mac: macOS 26, one display, Raycast hotkeys. Other setups (Stage Manager, many Spaces, apps that manage their own windows, other macOS versions) have seen little or no testing. Expect rough edges there.</p><p>No support promise, but issues are welcome, ideally with the debug log.</p></div>
+        <div><h3>Tested on one setup</h3><p>Used daily on one Mac: macOS 26, one display, Raycast hotkeys. Other setups (Stage Manager, many Spaces, apps that manage their own windows, macOS 14 and 15, Intel Macs) have seen little or no testing. Expect rough edges there.</p><p>No support promise, but issues are welcome, ideally with the debug log.</p></div>
       </div>
       <a class="ic" href="https://github.com/opahimmel/edge-drawer/issues" aria-label="Report an issue">↗</a></div>
   </div>
   <footer>
-    <span>EdgeDrawer · MIT License · macOS 26</span>
+    <span>EdgeDrawer · MIT License · macOS 14+</span>
     <span><a href="https://github.com/opahimmel/edge-drawer">Source</a> · <a href="https://github.com/opahimmel/edge-drawer/issues">Report an issue</a></span>
   </footer>
 </main>

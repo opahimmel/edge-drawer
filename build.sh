@@ -6,14 +6,16 @@
 #   (mit App-spezifischem Passwort)
 set -e
 cd "$(dirname "$0")"
-VERSION=1.1.0
+VERSION=1.2.0
 # iCloud-Desktop (File Provider) setzt FinderInfo auf .app → codesign verweigert; daher außerhalb bauen, dann zurückkopieren.
 OUT=EdgeDrawer.app
 B="${TMPDIR:-/tmp}/edgedrawer-build"
 APP="$B/EdgeDrawer.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
-swiftc -O main.swift -o "$APP/Contents/MacOS/EdgeDrawer"
+# Universal (arm64 + x86_64), ab macOS 14. Unter 26 ungetestet.
+for A in arm64 x86_64; do swiftc -O -target $A-apple-macos14.0 main.swift -o "$B/EdgeDrawer-$A"; done
+lipo -create "$B/EdgeDrawer-arm64" "$B/EdgeDrawer-x86_64" -output "$APP/Contents/MacOS/EdgeDrawer"
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,7 +26,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>1</string>
-  <key>LSMinimumSystemVersion</key><string>26.0</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSAppleEventsUsageDescription</key><string>Neue Finder-Fenster im aktuellen Ordner öffnen.</string>
 </dict></plist>
