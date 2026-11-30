@@ -1,6 +1,7 @@
 # EdgeDrawer
 
 A macOS menu bar app that turns screen edges into drawers for your apps.
+**[Website](https://opahimmel.github.io/edge-drawer/) · [Download](https://github.com/opahimmel/edge-drawer/releases/latest)**
 
 ![Finder slides in from the left, the active window makes room](demo.gif)
 
@@ -14,7 +15,7 @@ between stacked along the edge and side by side across it (kept per Space until
 quit). Resize any of them to change the drawer depth.
 
 Click the menu bar icon to open the edge overlay: click an edge to add an app.
-Right-click the icon for setup status, login start and quit. Note: the UI is in German.
+Right-click the icon for setup status, login start and quit. The UI is in English; switch to German via right-click → Language.
 
 ## Before you install
 
@@ -53,8 +54,8 @@ ideally with the debug log (see below).
 
 1. Download the release zip and drag `EdgeDrawer.app` to `/Applications`
    (the login item is tied to that path).
-2. Launch it; the menu opens. Grant Accessibility via "Bedienungshilfen
-   freigeben …". The app restarts itself afterwards.
+2. Launch it; the menu opens. Click "Grant Accessibility
+   access …". The app restarts itself afterwards.
 3. On the first `⌘N` in Finder, allow Automation access to Finder.
 
 **Updates:** at launch and once a day EdgeDrawer asks GitHub for the latest
@@ -79,7 +80,7 @@ request. Turn it off with
 
 ## Uninstall
 
-1. Right-click the menu bar icon → turn off "Beim Login starten", then quit.
+1. Right-click the menu bar icon → turn off "Launch at Login", then quit.
 2. Delete `EdgeDrawer.app`.
 3. System Settings → Privacy & Security → Accessibility (and Automation):
    remove EdgeDrawer.
