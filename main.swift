@@ -14,9 +14,12 @@ let sp = OSSignposter(subsystem: "de.heydt.edgedrawer", category: .pointsOfInter
 let finderID = "com.apple.finder"
 let minSize: CGFloat = 300 // ponytail: Mindestbreite/-höhe gestauchter Fenster, fix
 
+/// UI-Sprache: Standard Englisch, per Rechtsklick-Menü → Language auf Deutsch umstellbar.
+func tr(_ de: String, _ en: String) -> String { UserDefaults.standard.string(forKey: "lang") == "de" ? de : en }
+
 enum Edge: String, CaseIterable {
     case left, right, top
-    var title: String { ["left": "Links", "right": "Rechts", "top": "Oben"][rawValue]! }
+    var title: String { [tr("Links", "Left"), tr("Rechts", "Right"), tr("Oben", "Top")][Edge.allCases.firstIndex(of: self)!] }
     var vertical: Bool { self == .left || self == .right } // Schubfach als Spalte (sonst Streifen)
 }
 
@@ -604,29 +607,37 @@ final class Picker: NSObject, NSTextFieldDelegate {
             i.subtitle = sub
         }
         if !UserDefaults.standard.bool(forKey: "onboarded") {
-            add("So geht’s", "Belegte App aktiv → ihre Fenster kommen als Schubfach an die Kante,\ndas aktive Fenster macht Platz. App verstecken stellt alles zurück.\nIcon anklicken, dann Kante anklicken = App hinzufügen.")
+            add(tr("So geht’s", "How it works"), tr("Belegte App aktiv → ihre Fenster kommen als Schubfach an die Kante,\ndas aktive Fenster macht Platz. App verstecken stellt alles zurück.\nIcon anklicken, dann Kante anklicken = App hinzufügen.", "Assigned app active → its windows slide in as a drawer at the edge,\nthe active window makes room. Hiding the app restores everything.\nClick the icon, then click an edge = add app."))
             UserDefaults.standard.set(true, forKey: "onboarded")
         }
         if let v = newVersion {
-            let i = m.addItem(withTitle: "Update auf \(v) laden …", action: #selector(openRelease), keyEquivalent: "")
+            let i = m.addItem(withTitle: tr("Update auf \(v) laden …", "Download update \(v) …"), action: #selector(openRelease), keyEquivalent: "")
             i.target = self
-            i.subtitle = "Installiert: \(appVersion). Neue Version nach /Applications ziehen."
+            i.subtitle = tr("Installiert: \(appVersion). Neue Version nach /Applications ziehen.", "Installed: \(appVersion). Drag the new version to /Applications.")
         }
-        if !AXIsProcessTrusted() { add("⚠︎ Bedienungshilfen freigeben …", "Steht EdgeDrawer schon in der Liste und ist an?\nEintrag mit − entfernen und neu hinzufügen.", 0) }
-        if spaceSwitchOn() { add("⚠︎ Space-Wechsel beim Programmwechsel ausschalten …", "Mission Control: „Beim Programmwechsel Space auswählen,\nder geöffnete Fenster des Programms enthält“", 1) }
+        if !AXIsProcessTrusted() { add(tr("⚠︎ Bedienungshilfen freigeben …", "⚠︎ Grant Accessibility access …"), tr("Steht EdgeDrawer schon in der Liste und ist an?\nEintrag mit − entfernen und neu hinzufügen.", "EdgeDrawer already listed and on?\nRemove the entry with − and add it again."), 0) }
+        if spaceSwitchOn() { add(tr("⚠︎ Space-Wechsel beim Programmwechsel ausschalten …", "⚠︎ Turn off Space switching on app switch …"), tr("Mission Control: „Beim Programmwechsel Space auswählen,\nder geöffnete Fenster des Programms enthält“", "Mission Control: “When switching to an application, switch\nto a Space with open windows for the application”"), 1) }
         let up = unpinnedApps()
-        if !up.isEmpty { add("⚠︎ \(up.joined(separator: ", ")): nur auf einem Schreibtisch", "Anderswo bleibt das Schubfach leer.\nIm Dock Rechtsklick → Optionen → „Allen Schreibtischen“.") }
+        if !up.isEmpty { add("⚠︎ \(up.joined(separator: ", ")): " + tr("nur auf einem Schreibtisch", "only on one desktop"), tr("Anderswo bleibt das Schubfach leer.\nIm Dock Rechtsklick → Optionen → „Allen Schreibtischen“.", "Elsewhere the drawer stays empty.\nRight-click in the Dock → Options → “All Desktops”.")) }
         // Aus Downloads gestartet → Gatekeeper startet eine Kopie unter Zufallspfad, Login-Start zeigt ins Leere.
-        if Bundle.main.bundlePath.contains("/AppTranslocation/") { add("⚠︎ Nicht im Programme-Ordner", "EdgeDrawer beenden, nach /Applications ziehen\nund von dort starten, sonst klappt der Login-Start nicht.") }
+        if Bundle.main.bundlePath.contains("/AppTranslocation/") { add(tr("⚠︎ Nicht im Programme-Ordner", "⚠︎ Not in the Applications folder"), tr("EdgeDrawer beenden, nach /Applications ziehen\nund von dort starten, sonst klappt der Login-Start nicht.", "Quit EdgeDrawer, drag it to /Applications\nand launch it from there, otherwise launch at login won’t work.")) }
         let st = SMAppService.mainApp.status
-        if st == .requiresApproval { add("⚠︎ Login-Start in Anmeldeobjekten erlauben …", nil, 2) }
+        if st == .requiresApproval { add(tr("⚠︎ Login-Start in Anmeldeobjekten erlauben …", "⚠︎ Allow launch at login in Login Items …"), nil, 2) }
         if m.numberOfItems > 0 { m.addItem(.separator()) }
-        let l = m.addItem(withTitle: "Beim Login starten", action: #selector(toggleLogin), keyEquivalent: "")
+        let l = m.addItem(withTitle: tr("Beim Login starten", "Launch at Login"), action: #selector(toggleLogin), keyEquivalent: "")
         l.target = self
         l.state = st == .enabled || st == .requiresApproval ? .on : .off
+        let langMenu = NSMenu()
+        for (code, name) in [("en", "English"), ("de", "Deutsch")] {
+            let i = langMenu.addItem(withTitle: name, action: #selector(setLang(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = code
+            i.state = (UserDefaults.standard.string(forKey: "lang") ?? "en") == code ? .on : .off
+        }
+        m.addItem(withTitle: tr("Sprache", "Language"), action: nil, keyEquivalent: "").submenu = langMenu
         m.addItem(.separator())
-        m.addItem(withTitle: "EdgeDrawer beenden", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-            .subtitle = "Wieder starten: Spotlight (⌘ Leertaste) → EdgeDrawer" // LSUIElement: nach Beenden kein Icon mehr
+        m.addItem(withTitle: tr("EdgeDrawer beenden", "Quit EdgeDrawer"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+            .subtitle = tr("Wieder starten: Spotlight (⌘ Leertaste) → EdgeDrawer", "Relaunch: Spotlight (⌘ Space) → EdgeDrawer") // LSUIElement: nach Beenden kein Icon mehr
         guard let b = item.button else { return }
         m.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
     }
@@ -643,8 +654,8 @@ final class Picker: NSObject, NSTextFieldDelegate {
             w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             w.onEscape = { [unowned self] in escape() }
             field.font = .systemFont(ofSize: 16)
-            field.placeholderString = "Programm suchen …"
-            field.setAccessibilityLabel("Programm suchen")
+            field.placeholderString = tr("Programm suchen …", "Search apps …")
+            field.setAccessibilityLabel(tr("Programm suchen", "Search apps"))
             w.autorecalculatesKeyViewLoop = true
             field.delegate = self
             window = w
@@ -693,6 +704,10 @@ final class Picker: NSObject, NSTextFieldDelegate {
             .map { id in NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { FileManager.default.displayName(atPath: $0.path) } ?? id }
     }
 
+    @objc func setLang(_ i: NSMenuItem) {
+        UserDefaults.standard.set(i.representedObject as? String, forKey: "lang")
+        updateStatusIcon()
+    }
     @objc func openRelease() { NSWorkspace.shared.open(URL(string: "https://github.com/opahimmel/edge-drawer/releases/latest")!) }
 
     /// Öffnet die passende Systemeinstellung; Overlay vorher zu, es liegt auf .screenSaver über allem.
@@ -763,8 +778,8 @@ final class Picker: NSObject, NSTextFieldDelegate {
     func tile(at c: CGPoint, edge e: Edge, id: String?, onClick: @escaping () -> Void) -> NSView {
         let t = Hit(frame: NSRect(x: c.x - 70, y: c.y - 64, width: 140, height: 106))
         let appName = id.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
-            .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id ?? "Hinzufügen"
-        if id == nil { t.onClick = onClick; t.label = "\(e.title): App hinzufügen" } else { t.grabsChildren = false }
+            .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id ?? tr("Hinzufügen", "Add")
+        if id == nil { t.onClick = onClick; t.label = "\(e.title): " + tr("App hinzufügen", "Add app") } else { t.grabsChildren = false }
         let box = NSView(frame: NSRect(x: 28, y: 22, width: 84, height: 84))
         box.wantsLayer = true
         box.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
@@ -786,7 +801,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
         }
         if id != nil {
             let x = Hit(frame: NSRect(x: 62, y: 62, width: 22, height: 22))
-            x.label = "\(appName) entfernen"
+            x.label = tr("\(appName) entfernen", "Remove \(appName)")
             x.onClick = onClick
             x.wantsLayer = true
             x.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.8).cgColor
@@ -815,8 +830,8 @@ final class Picker: NSObject, NSTextFieldDelegate {
         p.onClick = { [unowned self] in record(id) }
         let appName = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
             .map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") } ?? id
-        p.label = recording == id ? "Kurzbefehl für \(appName): Taste drücken"
-            : hotkeys[id].map { "Kurzbefehl für \(appName): \(hotkeyLabel($0)), ändern" } ?? "Kurzbefehl für \(appName) festlegen"
+        p.label = recording == id ? tr("Kurzbefehl für \(appName): Taste drücken", "Shortcut for \(appName): press a key")
+            : hotkeys[id].map { tr("Kurzbefehl für \(appName): \(hotkeyLabel($0)), ändern", "Shortcut for \(appName): \(hotkeyLabel($0)), change") } ?? tr("Kurzbefehl für \(appName) festlegen", "Set shortcut for \(appName)")
         p.wantsLayer = true
         p.layer?.cornerRadius = 7
         p.layer?.borderWidth = 1
@@ -824,12 +839,12 @@ final class Picker: NSObject, NSTextFieldDelegate {
         p.layer?.backgroundColor = (recording == id ? NSColor.controlAccentColor : .black.withAlphaComponent(0.55)).cgColor
         let k = hotkeys[id]
         let busy = recording == id ? taken : nil
-        if let busy { p.label = "\(busy) ist schon von einer anderen App belegt, andere Taste drücken" }
+        if let busy { p.label = tr("\(busy) ist schon von einer anderen App belegt, andere Taste drücken", "\(busy) is already used by another app, press another key") }
         if busy != nil { p.layer?.backgroundColor = NSColor.systemRed.cgColor }
-        let t = NSTextField(labelWithString: busy.map { "\($0) belegt" } ?? (recording == id ? "Taste …" : k.map(hotkeyLabel) ?? "Kurzbefehl"))
+        let t = NSTextField(labelWithString: busy.map { tr("\($0) belegt", "\($0) taken") } ?? (recording == id ? tr("Taste …", "Key …") : k.map(hotkeyLabel) ?? tr("Kurzbefehl", "Shortcut")))
         t.font = k == nil || recording == id ? .systemFont(ofSize: 12) : .systemFont(ofSize: 14, weight: .medium)
         t.textColor = busy != nil ? .white : hotFailed.contains(id) ? .systemRed : k == nil ? .white.withAlphaComponent(0.6) : .white
-        t.toolTip = busy != nil ? "Andere App hat diese Kombi, andere drücken oder Esc" : hotFailed.contains(id) ? "Schon von einer anderen App belegt" : "Klicken zum Ändern, ⌫ löscht, Esc bricht ab"
+        t.toolTip = busy != nil ? tr("Andere App hat diese Kombi, andere drücken oder Esc", "Another app uses this combo, press another or Esc") : hotFailed.contains(id) ? tr("Schon von einer anderen App belegt", "Already used by another app") : tr("Klicken zum Ändern, ⌫ löscht, Esc bricht ab", "Click to change, ⌫ clears, Esc cancels")
         t.alignment = .center
         t.frame = NSRect(x: 0, y: (h - 18) / 2, width: w, height: 18)
         p.addSubview(t)
@@ -888,7 +903,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
         box.wantsLayer = true
         box.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
         box.layer?.cornerRadius = 14
-        let title = NSTextField(labelWithString: "\(e.title): App hinzufügen")
+        let title = NSTextField(labelWithString: "\(e.title): " + tr("App hinzufügen", "Add app"))
         title.font = .boldSystemFont(ofSize: 15)
         title.frame = NSRect(x: 16, y: h - 38, width: w - 32, height: 22)
         field.frame = NSRect(x: 16, y: h - 76, width: w - 32, height: 30)
@@ -1014,7 +1029,7 @@ let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength
 /// Menüleisten-Icon: normal Schubfach-Symbol, ohne Bedienungshilfen-Freigabe Warnsymbol.
 func updateStatusIcon() {
     let ok = AXIsProcessTrusted()
-    let label = ok ? "EdgeDrawer" : "EdgeDrawer – Bedienungshilfen fehlen"
+    let label = ok ? "EdgeDrawer" : tr("EdgeDrawer – Bedienungshilfen fehlen", "EdgeDrawer – Accessibility access missing")
     let img = NSImage(systemSymbolName: ok ? "sidebar.left" : "exclamationmark.triangle", accessibilityDescription: label)
     img?.isTemplate = true
     item.button?.image = img
@@ -1022,7 +1037,7 @@ func updateStatusIcon() {
     item.button?.setAccessibilityLabel(label)
     item.button?.title = ok && newVersion != nil ? "•" : "" // Punkt neben dem Icon: Update da, Rechtsklick zeigt es
     item.button?.imagePosition = .imageLeading
-    if ok, let v = newVersion { item.button?.toolTip = "EdgeDrawer – Update \(v) verfügbar (Rechtsklick)" }
+    if ok, let v = newVersion { item.button?.toolTip = tr("EdgeDrawer – Update \(v) verfügbar (Rechtsklick)", "EdgeDrawer – Update \(v) available (right-click)") }
 }
 updateStatusIcon()
 let picker = Picker()
