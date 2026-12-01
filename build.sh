@@ -6,7 +6,7 @@
 #   (mit App-spezifischem Passwort)
 set -e
 cd "$(dirname "$0")"
-VERSION=1.2.0
+VERSION=1.2.1
 # iCloud-Desktop (File Provider) setzt FinderInfo auf .app → codesign verweigert; daher außerhalb bauen, dann zurückkopieren.
 OUT=EdgeDrawer.app
 B="${TMPDIR:-/tmp}/edgedrawer-build"

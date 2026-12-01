@@ -608,7 +608,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
         }
         if !UserDefaults.standard.bool(forKey: "onboarded") {
             add(tr("So geht’s", "How it works"), tr("Belegte App aktiv → ihre Fenster kommen als Schubfach an die Kante,\ndas aktive Fenster macht Platz. App verstecken stellt alles zurück.\nIcon anklicken, dann Kante anklicken = App hinzufügen.", "Assigned app active → its windows slide in as a drawer at the edge,\nthe active window makes room. Hiding the app restores everything.\nClick the icon, then click an edge = add app."))
-            UserDefaults.standard.set(true, forKey: "onboarded")
+            if AXIsProcessTrusted() { UserDefaults.standard.set(true, forKey: "onboarded") } // ohne Freigabe: Anleitung auch nach dem Neustart wieder zeigen
         }
         if let v = newVersion {
             let i = m.addItem(withTitle: tr("Update auf \(v) laden …", "Download update \(v) …"), action: #selector(openRelease), keyEquivalent: "")
@@ -676,7 +676,7 @@ final class Picker: NSObject, NSTextFieldDelegate {
         if recording != nil { stopRecording() }
         window?.orderOut(nil)
         NSApp.hide(nil)
-        UserDefaults.standard.set(true, forKey: "onboarded")
+        if AXIsProcessTrusted() { UserDefaults.standard.set(true, forKey: "onboarded") }
     }
 
     func render() {
