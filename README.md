@@ -95,7 +95,7 @@ EdgeDrawer.app/Contents/MacOS/EdgeDrawer --test   # self-check
 
 Ad hoc builds lose the Accessibility grant on every rebuild. `./build.sh
 release` needs a Developer ID and a notarytool keychain profile named
-`notarytool-profile`; it writes `dist/EdgeDrawer-<version>.zip`.
+`notarytool-profile`; it writes `dist/EdgeDrawer.zip` (fixed name: the website downloads `releases/latest/download/EdgeDrawer.zip`).
 
 Debug log:
 
