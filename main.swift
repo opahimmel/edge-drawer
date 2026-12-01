@@ -1140,6 +1140,7 @@ if !UserDefaults.standard.bool(forKey: "onboarded") || !AXIsProcessTrusted() { D
 
 app.run()
 
+// @xp:build:universal
 extension NSMenuItem {
     /// subtitle gibt es erst ab macOS 14.4; davor als Tooltip.
     func sub(_ s: String?) { if #available(macOS 14.4, *) { subtitle = s } else { toolTip = s } }
