@@ -35,7 +35,10 @@
   code { font: 13px var(--mono); background: #0000000d; padding: 1px 5px; border-radius: 4px; }
 
   /* Seite 1: Bühne klebt, Scrollen schiebt Schubfächer links → rechts → oben rein; Hauptkarte macht Platz */
-  .drawers { height: 400vh; }
+  /* ponytail: natives Scroll-Snap, „always“ zwingt jeden Schritt anzuhalten – auch beim harten Trackpad-Wisch */
+  html { scroll-snap-type: y proximity; }
+  .drawers { height: 400vh; position: relative; }
+  .drawers > i { position: absolute; left: 0; height: 1px; scroll-snap-align: start; scroll-snap-stop: always; }
   .stage { position: sticky; top: 0; height: 100vh; overflow: hidden;
     background: radial-gradient(#0000001a 1px, transparent 1.2px) 0 0 / 22px 22px, var(--bg); }
   .stage > .card { position: absolute; transition: all .75s cubic-bezier(.2,.8,.2,1); }
@@ -152,7 +155,7 @@
 </head>
 <body>
 
-<div class="drawers" id="drawers">
+<div class="drawers" id="drawers"><i style="top:0"></i><i style="top:100vh"></i><i style="top:200vh"></i><i style="top:300vh"></i>
   <div class="stage" id="stage" data-s="0">
 
     <div class="card main">
@@ -265,14 +268,28 @@
 </main>
 
 <script>
-  // Scrollposition in der 400vh-Strecke → Schritt 0–3 (keins, links, rechts, oben)
+  // Scrollposition in der 400vh-Strecke → Schritt 0–3 (keins, links, rechts, oben), Snap-Punkte bei 0/100/200/300vh
   const d = document.getElementById('drawers'), s = document.getElementById('stage'), e = document.getElementById('edge');
   const names = ['none', 'left', 'right', 'top'];
   addEventListener('scroll', () => {
     const r = d.getBoundingClientRect(), p = -r.top / (r.height - innerHeight);
-    const n = String(Math.max(0, Math.min(3, Math.floor(p * 4))));
+    const n = String(Math.max(0, Math.min(3, Math.round(p * 3))));
     if (s.dataset.s !== n) { s.dataset.s = n; e.textContent = names[n]; }
   }, { passive: true });
+
+  // Safari lässt Trackpad-Schwung über scroll-snap-stop hinweg: in der Strecke ein Schritt pro Wisch-Geste.
+  // ponytail: Gestenende = 150 ms ohne wheel-Event; Dauerwischen ohne Absetzen bleibt bei einem Schritt
+  let last = 0, lock = 0;
+  addEventListener('wheel', ev => {
+    const vh = innerHeight, y = scrollY - (d.getBoundingClientRect().top + scrollY), dir = Math.sign(ev.deltaY);
+    if (!dir || (dir > 0 ? (y < -2 || y > 3 * vh - 2) : (y < 2 || y > 3 * vh + 2))) return;
+    ev.preventDefault();
+    const now = performance.now(), fresh = now - last > 150; last = now;
+    if (!fresh || now < lock) return;
+    lock = now + 600;
+    const t = Math.max(0, Math.min(3, dir > 0 ? Math.floor(y / vh + .01) + 1 : Math.ceil(y / vh - .01) - 1));
+    scrollTo({ top: scrollY - y + t * vh, behavior: 'smooth' });
+  }, { passive: false });
 </script>
 </body>
 </html>
